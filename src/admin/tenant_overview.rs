@@ -3,7 +3,7 @@
 // The platform-wide view of how every tenant is wired up.
 //
 // Internal (X-Internal-Secret):
-//   GET /api/internal/tenants/overview?q=&view=&page=&page_size=&export=
+//   GET /api/internal/tenants/overview?q=&view=&sort=&dir=&page=&page_size=&export=
 //
 // This exists because the settings that decide whether a tenant actually works
 // are spread across four tables, and until now the only way to see them together
@@ -47,6 +47,11 @@ pub struct OverviewQuery {
     pub q: Option<String>,
     /// in_use (default) | attention | risk | empty | all
     pub view: Option<String>,
+    /// A column: name (default) | client_id | security | plan | billing | signin
+    /// | chats | can_connect | members | groups | endpoints | tools | keys
+    pub sort: Option<String>,
+    /// asc | desc; each column has its own default.
+    pub dir: Option<String>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
     /// Set to 1 for every matching tenant in one page (the dashboard's copy).
@@ -194,7 +199,84 @@ fn in_view(view: &str, facts: &TenantFacts, findings: &[serde_json::Value]) -> b
     }
 }
 
-/// GET /api/internal/tenants/overview?q=&view=&page=&page_size=&export=
+/// What a tenant sorts on: a text, then a number. Pure counts leave the text empty.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SortKey(String, i64);
+
+/// A column's key for one row of the overview, None when the row has nothing
+/// there (those go last whichever way the column sorts), and whether the column
+/// sorts descending unless told otherwise. Unknown columns sort by name.
+fn sort_key(sort: &str, t: &serde_json::Value) -> (Option<SortKey>, bool) {
+    let text = |v: &serde_json::Value| {
+        v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| SortKey(s.to_lowercase(), 0))
+    };
+    let count = |k: &str| t[k].as_i64().unwrap_or(0);
+    let num = |n: i64| Some(SortKey(String::new(), n));
+    let filled = |k: &str| t[k].as_str().is_some_and(|s| !s.trim().is_empty());
+    match sort {
+        "client_id" => (text(&t["mcp_client_id"]), false),
+        // The words the dashboard shows, not the mode's id.
+        "security" => {
+            let label = match t["auth_mode"].as_str().unwrap_or("none") {
+                "none" => "none",
+                "static_bearer" => "static bearer",
+                "header_injection" => "header injection",
+                "google_sa" => "google service account",
+                "per_user" => "per-user credential",
+                "per_user_oauth" => "per-user oauth",
+                "client_credentials" => "oauth client credentials",
+                other => other,
+            };
+            (Some(SortKey(label.into(), 0)), false)
+        }
+        "plan" => (text(&t["plan"]["name"]), false),
+        // Per user, then tenant-paid by balance.
+        "billing" => (
+            Some(SortKey(t["billing_mode"].as_str().unwrap_or("").into(), count("credit_balance"))),
+            true,
+        ),
+        "signin" => {
+            let methods = filled("google_client_id") as i64
+                + filled("idp_issuer") as i64
+                + t["allow_api0_signin"].as_bool().unwrap_or(false) as i64;
+            (num(methods), true)
+        }
+        "chats" => {
+            let claude = filled("mcp_client_id") && t["can_sign_in"].as_bool().unwrap_or(false);
+            let chats = t["connected_channels"].as_array().map_or(0, |c| c.len()) as i64;
+            (num(chats + claude as i64), true)
+        }
+        "can_connect" => (num(t["can_sign_in"].as_bool().unwrap_or(false) as i64), true),
+        // Owners and members first, consumers to break ties.
+        "members" => (num(count("member_count") * 1_000_000 + count("consumer_count")), true),
+        "groups" => (num(count("group_count")), true),
+        "endpoints" => (num(count("endpoint_count")), true),
+        "tools" => (num(count("mcp_tool_count")), true),
+        "keys" => (num(count("api_key_count")), true),
+        _ => (text(&t["name"]), false),
+    }
+}
+
+/// Sorts the matching tenants by a column. Stable: rows that tie keep the
+/// query's order, by name then id.
+fn sort_tenants(rows: &mut [serde_json::Value], sort: &str, dir: Option<&str>) {
+    let desc = match dir {
+        Some("asc") => false,
+        Some("desc") => true,
+        _ => sort_key(sort, &serde_json::Value::Null).1,
+    };
+    rows.sort_by_cached_key(|t| {
+        let key = sort_key(sort, t).0;
+        // Missing values last either way; Reverse flips only the present ones.
+        match key {
+            Some(k) if desc => (0, std::cmp::Reverse(Some(k)), None),
+            Some(k) => (0, std::cmp::Reverse(None), Some(k)),
+            None => (1, std::cmp::Reverse(None), None),
+        }
+    });
+}
+
+/// GET /api/internal/tenants/overview?q=&view=&sort=&dir=&page=&page_size=&export=
 pub async fn tenants_overview(
     req: HttpRequest,
     store: web::Data<Arc<EndpointStore>>,
@@ -430,6 +512,11 @@ pub async fn tenants_overview(
         }));
     }
 
+    sort_tenants(
+        &mut matching,
+        query.sort.as_deref().map(str::trim).unwrap_or("name"),
+        query.dir.as_deref().map(str::trim),
+    );
     let total = matching.len() as i64;
     let start = ((page - 1) * page_size).min(total) as usize;
     let end = (start as i64 + page_size).min(total) as usize;
@@ -757,6 +844,32 @@ mod identity_leak_tests {
             has_shared_credential: false,
             has_live_plan: false,
         }
+    }
+
+    fn names(rows: &[serde_json::Value]) -> Vec<&str> {
+        rows.iter().map(|r| r["name"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn tenants_sort_by_a_column_with_blanks_last() {
+        let mut rows = vec![
+            serde_json::json!({"name": "b", "mcp_client_id": null, "endpoint_count": 3}),
+            serde_json::json!({"name": "a", "mcp_client_id": "zeta", "endpoint_count": 1}),
+            serde_json::json!({"name": "c", "mcp_client_id": "alpha", "endpoint_count": 3}),
+        ];
+        sort_tenants(&mut rows, "client_id", None);
+        assert_eq!(names(&rows), ["c", "a", "b"]);
+        sort_tenants(&mut rows, "client_id", Some("desc"));
+        assert_eq!(names(&rows), ["a", "c", "b"], "a blank client id stays last");
+        // Counts go biggest first; ties keep their order.
+        sort_tenants(&mut rows, "name", None);
+        sort_tenants(&mut rows, "endpoints", None);
+        assert_eq!(names(&rows), ["b", "c", "a"]);
+        sort_tenants(&mut rows, "endpoints", Some("asc"));
+        assert_eq!(names(&rows), ["a", "b", "c"]);
+        // An unknown column sorts by name.
+        sort_tenants(&mut rows, "'; DROP", Some("desc"));
+        assert_eq!(names(&rows), ["c", "b", "a"]);
     }
 
     #[test]
