@@ -1,19 +1,25 @@
 // src/admin/users_directory.rs
 //
-// The super admin's directory of Mayorana customers and the licences they hold.
+// The super admin's directory of Mayorana's people: its customers and the
+// licences they hold, and the readers signed in on its sites without one.
 // Built for thousands: paged and filtered in SQL, never "load everything".
 //
-// A customer is an email holding a licence that is not only an api0 wallet
+// Listed: an email holding a licence that is not only an api0 wallet
 // (subscriptions.origin 'api0': the free allowance of a member of a workspace
-// that bills each person). api0 accounts and tenants without such a licence are
-// not listed: tenants and their plans are in tenant_overview.rs. A subscriber
-// needs no account, so has_account says whether they also have an api0 one.
+// that bills each person), or an email that signed in on a Mayorana site or
+// app (person_sources.seen names somewhere other than api0, or the site kept
+// preferences for it in app_user_prefs), licence or not. api0 accounts and
+// tenants with neither are not listed: tenants and their plans are in
+// tenant_overview.rs. Neither needs an api0 account, so has_account says
+// whether they also have one.
 //
 //   GET /api/admin/users?q=&licence=&account=&sort=&page=&page_size=
 //       q          matches the email
 //       licence    live (any plan that gives access now) | paid | free | none
 //       account    with | without an api0 account
-//       sort       email (default) | last_active | newest
+//       sort       email (default) | licence | last_active | since | source
+//                  (newest is since, newest first)
+//       dir        asc | desc; each column has its own default
 //       page       1-based; page_size up to 200
 //       export=1   the whole filtered list (up to 10 000) in one page, for a CSV
 //                  the dashboard builds
@@ -45,24 +51,62 @@ const LIVE: &str = "s.licence IS NOT NULL AND s.status IN ('active', 'trialing')
 pub(super) const MAYORANA: &str = "EXISTS (SELECT 1 FROM subscriptions s WHERE s.email = lower(up.email) \
                          AND s.licence IS NOT NULL AND s.origin IS DISTINCT FROM 'api0')";
 
+/// Whether the person signed in on a Mayorana site or app (mayorana.ch,
+/// tafseel.ch, …), with or without a licence: a sign-in reported somewhere
+/// other than api0 (api/signup_source.rs), or preferences a site keeps for them.
+const SITE_PERSON: &str = "(EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(ps.seen, '{}'::jsonb)) k WHERE k <> 'api0') \
+                           OR EXISTS (SELECT 1 FROM app_user_prefs a WHERE lower(a.email) = lower(up.email)))";
+
 #[derive(Debug, Deserialize)]
 pub struct DirectoryQuery {
     pub q: Option<String>,
     pub licence: Option<String>,
     pub account: Option<String>,
     pub sort: Option<String>,
+    pub dir: Option<String>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
     /// Set to 1 for the whole filtered list in one page (an export).
     pub export: Option<u8>,
 }
 
-/// The ORDER BY for a sort name. A whitelist: the value is never interpolated.
-fn order_by(sort: Option<&str>) -> &'static str {
-    match sort {
-        Some("last_active") => "last_active DESC NULLS LAST, up.email ASC",
-        Some("newest") => "up.created_at DESC NULLS LAST, up.email ASC",
-        _ => "up.email ASC",
+/// The best live licence first: paid through Stripe, then granted by hand, then
+/// free; within a kind, the dearer plan. NULL without a live licence.
+const LICENCE_RANK: &str = "(SELECT max((CASE WHEN s.stripe_customer_id <> '' THEN 3 WHEN NOT s.is_free THEN 2 ELSE 1 END) * 1000000000::bigint + p.price_cents)
+       FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+      WHERE s.email = lower(up.email) AND s.origin IS DISTINCT FROM 'api0' AND ({LIVE}))";
+
+/// The Source column's label, as the dashboard writes it: where they came in,
+/// then the tag they arrived with, else who sent them, else 'direct'. NULL when
+/// nothing was recorded.
+const SOURCE_LABEL: &str = "lower(CASE WHEN ps.first_source IS NULL THEN NULL ELSE
+       COALESCE(ps.first_source->>'via' || ' · ', '') || COALESCE(
+           NULLIF(ps.first_source->>'utm_source', ''),
+           NULLIF(ps.first_source->>'ref', ''),
+           NULLIF(regexp_replace(ps.first_source->>'referrer', '^[a-z]+://(www\\.)?([^/:?#]+).*$', '\\2'), ''),
+           'direct') END)";
+
+/// The ORDER BY for a sort name and direction. A whitelist: neither value is
+/// ever interpolated. Rows with nothing to sort on go last either way.
+fn order_by(sort: Option<&str>, dir: Option<&str>) -> String {
+    // The column, and whether it sorts descending unless told otherwise.
+    let (key, desc_by_default) = match sort {
+        Some("licence") => (LICENCE_RANK.replace("{LIVE}", LIVE), true),
+        Some("last_active") => ("last_active".to_string(), true),
+        Some("since") | Some("newest") => ("up.created_at".to_string(), true),
+        Some("source") => (SOURCE_LABEL.to_string(), false),
+        _ => ("lower(up.email)".to_string(), false),
+    };
+    let desc = match dir {
+        Some("asc") => false,
+        Some("desc") => true,
+        _ => desc_by_default,
+    };
+    let dir = if desc { "DESC" } else { "ASC" };
+    if key == "lower(up.email)" {
+        format!("{key} {dir}")
+    } else {
+        format!("{key} {dir} NULLS LAST, lower(up.email) ASC")
     }
 }
 
@@ -139,6 +183,18 @@ pub async fn list_users(
                 AND s.origin IS DISTINCT FROM 'api0'
                 AND NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = s.email)
               GROUP BY s.email
+             UNION ALL
+             -- Signed in on a site with neither an api0 account nor a licence.
+             SELECT p.email, NULL, p.created_at, FALSE
+               FROM (SELECT email, min(created_at) AS created_at FROM (
+                         SELECT lower(email) AS email, created_at FROM person_sources
+                         UNION ALL
+                         SELECT lower(email), updated_at FROM app_user_prefs
+                     ) e GROUP BY email) p
+              WHERE NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = p.email)
+                AND NOT EXISTS (SELECT 1 FROM subscriptions s
+                                 WHERE s.email = p.email AND s.licence IS NOT NULL
+                                   AND s.origin IS DISTINCT FROM 'api0')
          )
          SELECT
              count(*) OVER () AS total,
@@ -187,13 +243,13 @@ pub async fn list_users(
                 FROM llm_usage u WHERE u.email = lower(up.email) AND u.license_id IS NOT NULL) AS apps
          FROM people up
          LEFT JOIN person_sources ps ON ps.email = lower(up.email)
-         WHERE {MAYORANA}
+         WHERE ({MAYORANA} OR {SITE_PERSON})
            AND ($1 = '' OR up.email ILIKE '%' || $1 || '%')
            AND {licence_where}
            AND {account_where}
          ORDER BY {}
          LIMIT $2 OFFSET $3",
-        order_by(query.sort.as_deref())
+        order_by(query.sort.as_deref(), query.dir.as_deref().map(str::trim))
     );
 
     let rows = match client
@@ -280,8 +336,21 @@ mod tests {
 
     #[test]
     fn sorting_is_a_whitelist() {
-        assert_eq!(order_by(Some("email; DROP TABLE x")), "up.email ASC");
-        assert!(order_by(Some("last_active")).starts_with("last_active DESC"));
+        assert_eq!(order_by(Some("email; DROP TABLE x"), None), "lower(up.email) ASC");
+        assert_eq!(order_by(None, Some("desc; DROP TABLE x")), "lower(up.email) ASC");
+        assert!(order_by(Some("last_active"), None).starts_with("last_active DESC NULLS LAST"));
+        assert!(order_by(Some("last_active"), Some("asc")).starts_with("last_active ASC NULLS LAST"));
+        assert_eq!(order_by(Some("newest"), None), order_by(Some("since"), None));
+        assert_eq!(order_by(None, Some("desc")), "lower(up.email) DESC");
+    }
+
+    #[test]
+    fn licence_and_source_sorts_are_whole_expressions() {
+        let licence = order_by(Some("licence"), None);
+        assert!(licence.contains("s.status IN ('active', 'trialing')"));
+        assert!(!licence.contains("{LIVE}"));
+        assert!(licence.contains(") DESC NULLS LAST, lower(up.email) ASC"));
+        assert!(order_by(Some("source"), Some("desc")).contains("END) DESC NULLS LAST"));
     }
 
     #[test]
@@ -298,6 +367,12 @@ mod tests {
         assert_eq!(account_filter("with"), Some("up.has_account"));
         assert_eq!(account_filter("without"), Some("NOT up.has_account"));
         assert!(account_filter("with' --").is_none());
+    }
+
+    #[test]
+    fn a_site_sign_in_lists_someone_without_a_licence() {
+        assert!(SITE_PERSON.contains("k <> 'api0'"), "an api0 dashboard sign-in alone is not a site's");
+        assert!(SITE_PERSON.contains("app_user_prefs"));
     }
 
     #[test]
