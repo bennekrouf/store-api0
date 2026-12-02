@@ -3,12 +3,13 @@
 // Where a person came from, and where they sign in. Behind X-Internal-Secret
 // (gateway-proxied).
 //
-//   PUT /user/signup-source — { email, via, source?: { referrer, landing, utm_source, … } }
+//   PUT /user/signup-source — { email, via, source?: { referrer, landing, utm_source, product, … } }
 //
 // Every front-end reports a sign-in under its own `via`: the api0 dashboard,
 // a site that signs people in through the gateway, a desktop app asking for
 // its licence, a partner service with a store key (record, called from the
-// licence route). Each report moves person_sources.seen[via] to now. The first
+// licence route). Each report moves person_sources.seen[via] to now, and
+// when it names a product, person_sources.products[product]. The first
 // report for a person new that day also becomes their first_source, with the
 // referrer and tags that front-end saw on their first landing. Only then, and
 // only once: a returning user who arrives from a newsletter link has not
@@ -33,6 +34,12 @@ const FIELDS: &[&str] = &[
     "utm_term",
     "utm_content",
     "ref",
+    // What they signed in for, from a site that knows: the product whose page,
+    // panel or download asked, the page it started on, and 'download' or
+    // 'sign-in'.
+    "product",
+    "page",
+    "action",
 ];
 
 /// A URL or a tag, not an essay.
@@ -90,8 +97,17 @@ fn first_source(via: &str, source: Option<Value>) -> Value {
     Value::Object(first)
 }
 
-/// Record that `email` signed in on `via`, and where they came from if they
-/// are new. Returns whether this report became their first_source.
+/// The product a sign-in was for, and the action that asked ('download' or
+/// 'sign-in'), when the front-end said.
+fn product_of(source: Option<&Value>) -> (Option<String>, Option<String>) {
+    let field = |k: &str| source.and_then(|s| s.get(k)).and_then(Value::as_str).map(str::to_string);
+    let product = field("product").and_then(|p| clean_via(&p));
+    let action = product.as_ref().map(|_| field("action").and_then(|a| clean_via(&a)).unwrap_or_else(|| "sign-in".into()));
+    (product, action)
+}
+
+/// Record that `email` signed in on `via`, what for if the front-end said
+/// (products, new or returning), and where they came from if they are new. Returns whether this report became their first_source.
 pub async fn record<C: GenericClient>(
     client: &C,
     email: &str,
@@ -111,16 +127,28 @@ pub async fn record<C: GenericClient>(
         )
         .await?
         .get(0);
+    // What this sign-in was for, new or returning: kept per product.
+    let (product, action) = product_of(source.as_ref());
     let first = new.then(|| first_source(via, source));
     let row = client
         .query_one(
-            "INSERT INTO person_sources AS ps (email, first_source, seen)
-             VALUES ($1, $2, jsonb_build_object($3::text, NOW()))
+            "INSERT INTO person_sources AS ps (email, first_source, seen, products)
+             VALUES ($1, $2, jsonb_build_object($3::text, NOW()),
+                     CASE WHEN $4::text IS NULL THEN '{}'::jsonb
+                          ELSE jsonb_build_object($4::text, jsonb_build_object(
+                                 'first_at', NOW(), 'last_at', NOW(), 'count', 1,
+                                 'via', $3::text, 'action', $5::text)) END)
              ON CONFLICT (email) DO UPDATE
                 SET seen = ps.seen || jsonb_build_object($3::text, NOW()),
-                    first_source = COALESCE(ps.first_source, EXCLUDED.first_source)
+                    first_source = COALESCE(ps.first_source, EXCLUDED.first_source),
+                    products = CASE WHEN $4::text IS NULL THEN ps.products
+                                    ELSE ps.products || jsonb_build_object($4::text, jsonb_build_object(
+                                           'first_at', COALESCE(ps.products->$4::text->'first_at', to_jsonb(NOW())),
+                                           'last_at', NOW(),
+                                           'count', COALESCE((ps.products->$4::text->>'count')::int, 0) + 1,
+                                           'via', $3::text, 'action', $5::text)) END
              RETURNING first_source IS NOT NULL AND first_source = $2",
-            &[&email, &first, &via],
+            &[&email, &first, &via, &product, &action],
         )
         .await?;
     // NULL when nothing was offered ($2 NULL).
@@ -194,6 +222,25 @@ mod tests {
         assert_eq!(cleaned["utm_source"].as_str().unwrap().len(), MAX_LEN);
         assert!(cleaned.get("password").is_none());
         assert!(cleaned.get("utm_medium").is_none());
+    }
+
+    #[test]
+    fn keeps_what_they_signed_in_for() {
+        let cleaned = clean_source(&json!({
+            "product": "ais-monitor", "action": "download", "page": "/fr/apps/ais-monitor",
+        }))
+        .unwrap();
+        assert_eq!(cleaned, json!({ "product": "ais-monitor", "action": "download", "page": "/fr/apps/ais-monitor" }));
+    }
+
+    #[test]
+    fn product_is_a_key_and_action_defaults() {
+        let src = json!({ "product": " AIS-Monitor ", "page": "/apps/ais-monitor" });
+        assert_eq!(product_of(Some(&src)), (Some("ais-monitor".into()), Some("sign-in".into())));
+        let src = json!({ "product": "ais-runner", "action": "download" });
+        assert_eq!(product_of(Some(&src)), (Some("ais-runner".into()), Some("download".into())));
+        assert_eq!(product_of(Some(&json!({ "action": "download" }))), (None, None));
+        assert_eq!(product_of(None), (None, None));
     }
 
     #[test]
