@@ -241,6 +241,8 @@ pub async fn list_users(
              -- The apps whose AI they used, by the id each sends (X-Client-App).
              (SELECT COALESCE(json_agg(DISTINCT u.product ORDER BY u.product), '[]'::json)
                 FROM llm_usage u WHERE u.email = lower(up.email) AND u.license_id IS NOT NULL) AS apps
+             -- What they sign in for, by product (api/signup_source.rs).
+             , COALESCE(ps.products, '{{}}'::jsonb) AS products
          FROM people up
          LEFT JOIN person_sources ps ON ps.email = lower(up.email)
          WHERE ({MAYORANA} OR {SITE_PERSON})
@@ -281,6 +283,7 @@ pub async fn list_users(
                 "signup_source": r.get::<_, Option<serde_json::Value>>(8),
                 "seen": r.get::<_, serde_json::Value>(9),
                 "apps": r.get::<_, serde_json::Value>(10),
+                "products": r.get::<_, serde_json::Value>(11),
             })
         })
         .collect();

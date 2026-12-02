@@ -1242,6 +1242,10 @@ SELECT DISTINCT ON (lower(p.email)) lower(p.email),
  WHERE p.signup_source IS NOT NULL
  ORDER BY lower(p.email), p.created_at
 ON CONFLICT (email) DO NOTHING;
+-- What they sign in for, new or returning, when the front-end says (a site's
+-- product page, panel or download): { <product>: { first_at, last_at, count,
+-- via, action } }, action being 'download' or 'sign-in', of the last one.
+ALTER TABLE person_sources ADD COLUMN IF NOT EXISTS products JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 -- ── Named downstream connections ────────────────────────────────────────────
 -- A tenant used to have exactly one downstream auth profile, so one customer
