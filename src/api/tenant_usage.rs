@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 // ── Shared SELECT fragments ────────────────────────────────────────────────────
 //
-// Both halves of the UNION ALL expose 14 columns in the same order and types:
+// Both halves of the UNION ALL expose 17 columns in the same order and types:
 //   0  id            TEXT
 //   1  timestamp     TIMESTAMPTZ
 //   2  source        TEXT  ('mcp' | 'web')
@@ -41,6 +41,9 @@ use std::sync::Arc;
 //  11  balance_after INT8  (nullable — Web only)
 //  12  web_user      TEXT  (nullable — Web only)
 //  13  description   TEXT  (nullable — Web only)
+//  14  model_calls   INT4  (nullable — assistant messages only)
+//  15  called_tools  JSONB (nullable — assistant messages only)
+//  16  failed_tools  JSONB (nullable — assistant messages only)
 
 /// Which api_usage_logs rows (aliased `l`) belong to tenant $1: calls into its
 /// tools, or calls made with its keys. Read on the admin connection, because
@@ -63,7 +66,10 @@ const MCP_SEL: &str =
         NULL::BIGINT                   AS amount,
         NULL::BIGINT                   AS balance_after,
         NULL::TEXT                     AS web_user,
-        NULL::TEXT                     AS description
+        NULL::TEXT                     AS description,
+        CASE WHEN l.method = 'LLM' THEN (l.metadata->>'llm_calls')::INT END AS model_calls,
+        CASE WHEN l.method = 'LLM' THEN l.metadata->'called_tools' END      AS called_tools,
+        CASE WHEN l.method = 'LLM' THEN l.metadata->'failed_tools' END      AS failed_tools
      FROM api_usage_logs l
      LEFT JOIN api_keys k ON l.key_id = k.id
      WHERE ";
@@ -83,7 +89,10 @@ const WEB_SEL: &str =
         ct.amount,
         ct.balance_after,
         ct.email                       AS web_user,
-        ct.description
+        ct.description,
+        NULL::INT                      AS model_calls,
+        NULL::JSONB                    AS called_tools,
+        NULL::JSONB                    AS failed_tools
      FROM credit_transactions ct
      WHERE ct.tenant_id = $1";
 
@@ -275,6 +284,9 @@ pub async fn get_tenant_stats(
                 "balance_after":row.get::<_, Option<i64>>(11),
                 "web_user":     row.get::<_, Option<String>>(12),
                 "description":  row.get::<_, Option<String>>(13),
+                "model_calls":  row.get::<_, Option<i32>>(14),
+                "called_tools": row.get::<_, Option<serde_json::Value>>(15),
+                "failed_tools": row.get::<_, Option<serde_json::Value>>(16),
             })
         })
         .collect();
