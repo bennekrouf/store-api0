@@ -56,10 +56,10 @@ const OPEN_KEY: &str = "llm.regions.open";
 /// The default region, always set: DEFAULT_REGION until the super admin
 /// saves another. It must have a model and be open (save_regions).
 const DEFAULT_KEY: &str = "llm.regions.default";
-const DEFAULT_REGION: &str = "china";
+const DEFAULT_REGION: &str = "europe";
 
 /// The regions open before the super admin saves a choice.
-const DEFAULT_OPEN: &[&str] = &["china"];
+const DEFAULT_OPEN: &[&str] = &["europe"];
 
 pub(crate) struct Region {
     pub id: &'static str,
@@ -570,8 +570,8 @@ mod tests {
         assert!(checked_default(Some(" ")).is_err(), "never cleared");
         assert_eq!(checked_default(Some("Europe")).unwrap().map(|r| r.id), Some("europe"));
         assert!(checked_default(Some("mars")).is_err());
-        assert_eq!(default_of(None).id, "china", "always one, before any is saved");
-        assert_eq!(default_of(Some("atlantis")).id, "china");
+        assert_eq!(default_of(None).id, "europe", "always one, before any is saved");
+        assert_eq!(default_of(Some("atlantis")).id, "europe");
         assert_eq!(default_of(Some("usa")).id, "usa");
     }
 
@@ -605,8 +605,8 @@ mod tests {
     }
 
     #[test]
-    fn china_alone_is_open_until_a_choice_is_saved() {
-        assert_eq!(parse_open(None), ["china"]);
+    fn europe_alone_is_open_until_a_choice_is_saved() {
+        assert_eq!(parse_open(None), ["europe"]);
         assert_eq!(parse_open(Some(r#"["usa","mars"]"#)), ["usa"], "an unknown region is dropped");
         assert!(parse_open(Some("[]")).is_empty());
         assert!(parse_open(Some("not json")).is_empty(), "unreadable opens nothing");

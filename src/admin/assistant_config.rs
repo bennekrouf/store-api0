@@ -21,8 +21,10 @@
 // included, at `{base_url}{chat_path}` — `/v1/chat/completions` for most, so the
 // bridge needs one client, not one each. Providers with no `models` here (OpenAI,
 // Google, Qwen, Z.ai) only back the regions the desktop apps offer, with the
-// models listed in llm_models.rs; the bridge never runs on them. DeepSeek is the default; Mistral and Anthropic (Claude,
-// through its OpenAI-compatible endpoint) the alternatives. The same keys back
+// models listed in llm_models.rs; the bridge never runs on them. Mistral,
+// DeepSeek and Anthropic (Claude, through its OpenAI-compatible endpoint) serve
+// the assistant; which one answers is the region's choice (llm_regions.rs),
+// Europe (Mistral) by default. The same keys back
 // the regions the desktop apps offer (llm_regions.rs). Mistral and OpenAI also
 // take OpenAI-style audio transcriptions, which a region's speech model runs on
 // (`transcription_path`).
@@ -86,7 +88,7 @@ pub(crate) const PROVIDERS: &[Provider] = &[
         transcription_path: Some(TRANSCRIPTION_PATH),
     },
     // Not "claude": schema.sql moves a deployment still on the old Claude
-    // provider, dropped before, back to DeepSeek.
+    // provider, dropped before, to Mistral.
     Provider {
         id: "anthropic",
         label: "Anthropic (Claude)",
@@ -331,7 +333,6 @@ mod tests {
             assert!(!provider(id).unwrap().models.is_empty(), "{} has no assistant models", id);
         }
         assert_eq!(provider("google").unwrap().chat_url(), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
-        assert_eq!(PROVIDERS[0].id, "deepseek", "the first provider is the default");
         assert!(provider("mistral").is_some());
         assert!(provider("anthropic").is_some());
         assert!(provider("claude").is_none(), "the old id is migrated away in schema.sql");

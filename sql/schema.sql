@@ -431,20 +431,20 @@ CREATE TABLE IF NOT EXISTS assistant_llm_keys (
 
 -- Default AI uploader config (idempotent)
 INSERT INTO system_config (key, value) VALUES
-    ('ai_uploader.provider', 'deepseek'),
-    ('ai_uploader.model',    'deepseek-chat')
+    ('ai_uploader.provider', 'mistral'),
+    ('ai_uploader.model',    'mistral-medium-latest')
 ON CONFLICT (key) DO NOTHING;
 
--- Cohere and Claude were dropped (DeepSeek default, Mistral alternative): move a
+-- Cohere and Claude were dropped (Mistral default, DeepSeek alternative): move a
 -- deployment still on either to the default.
-UPDATE system_config SET value = 'deepseek', updated_at = NOW()
+UPDATE system_config SET value = 'mistral', updated_at = NOW()
  WHERE key = 'ai_uploader.provider' AND value IN ('cohere', 'claude');
-UPDATE system_config SET value = 'deepseek-chat', updated_at = NOW()
+UPDATE system_config SET value = 'mistral-medium-latest', updated_at = NOW()
  WHERE key = 'ai_uploader.model' AND (value LIKE 'command-%' OR value LIKE 'claude-%');
-UPDATE system_config SET value = 'deepseek', updated_at = NOW()
+UPDATE system_config SET value = 'mistral', updated_at = NOW()
  WHERE key = 'assistant.provider' AND value = 'claude';
 -- Claude is back as provider "anthropic": its models stay when it is chosen.
-UPDATE system_config SET value = 'deepseek-chat', updated_at = NOW()
+UPDATE system_config SET value = 'mistral-medium-latest', updated_at = NOW()
  WHERE key = 'assistant.model' AND value LIKE 'claude-%'
    AND NOT EXISTS (SELECT 1 FROM system_config WHERE key = 'assistant.provider' AND value = 'anthropic');
 
