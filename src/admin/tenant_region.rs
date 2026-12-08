@@ -209,15 +209,15 @@ mod tests {
 
         // No provider has a key on a fresh database: the default region is off offer too.
         match resolve(&store, Some(t)).await.unwrap() {
-            AssistantRegion::Unavailable(r) => assert_eq!(r.id, "china", "the default region answers"),
+            AssistantRegion::Unavailable(r) => assert_eq!(r.id, "europe", "the default region answers"),
             _ => panic!("a region off offer must not resolve to a provider"),
         }
 
         // No provider has a key on a fresh database, so no region is on offer.
         let c = store.get_admin_conn().await.unwrap();
-        c.execute("UPDATE tenants SET llm_region = 'europe' WHERE id = $1", &[&t]).await.unwrap();
+        c.execute("UPDATE tenants SET llm_region = 'usa' WHERE id = $1", &[&t]).await.unwrap();
         match resolve(&store, Some(t)).await.unwrap() {
-            AssistantRegion::Unavailable(r) => assert_eq!(r.id, "europe"),
+            AssistantRegion::Unavailable(r) => assert_eq!(r.id, "usa"),
             _ => panic!("a region off offer must not resolve to a provider"),
         }
     }

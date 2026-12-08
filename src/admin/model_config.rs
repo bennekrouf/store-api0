@@ -27,8 +27,8 @@ const VALID_PROVIDERS: &[&str] = &["deepseek", "mistral"];
 const VALID_DEEPSEEK_MODELS: &[&str] = &["deepseek-v4-pro", "deepseek-flash", "deepseek-chat", "deepseek-reasoner"];
 const VALID_MISTRAL_MODELS: &[&str] = &["mistral-medium-latest"];
 
-const DEFAULT_PROVIDER: &str = "deepseek";
-const DEFAULT_MODEL: &str = "deepseek-chat";
+const DEFAULT_PROVIDER: &str = "mistral";
+const DEFAULT_MODEL: &str = "mistral-medium-latest";
 
 fn check_internal_secret(req: &HttpRequest) -> bool {
     let expected = match std::env::var("API0_INTERNAL_SECRET") {
