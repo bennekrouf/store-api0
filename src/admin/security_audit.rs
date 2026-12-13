@@ -41,9 +41,14 @@ const TOOLS: &str = "What your tools expose";
 const SECRETS: &str = "Secrets and keys";
 const AI: &str = "AI and data";
 
-const ACCESS_TAB: &str = "/?tab=access";
-const TOOLS_TAB: &str = "/?tab=tools";
-const CHANNELS_TAB: &str = "/?tab=channels";
+// Where each check is fixed in the dashboard: its Security section
+// (dashboard-api0 src/components/security/securityRoutes.ts) and Endpoints.
+pub(crate) const ACCESS_TAB: &str = "/?view=security&tab=access";
+pub(crate) const CONNECTIONS_TAB: &str = "/?view=security&tab=connections";
+pub(crate) const CALLERS_TAB: &str = "/?view=security&tab=callers";
+pub(crate) const TOOLS_TAB: &str = "/?view=endpoints";
+/// A person's own page: their access tokens and linked chat accounts.
+pub(crate) const PROFILE_TAB: &str = "/?view=settings&tab=profile";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -276,7 +281,7 @@ fn former_people(f: &Facts) -> Check {
 }
 
 fn per_person_access(f: &Facts, external: &[&ToolRow], shared: &[String]) -> Check {
-    let c = Check::new("per_person", CONNECTIONS, "Each person reaches your application as themselves").link(ACCESS_TAB);
+    let c = Check::new("per_person", CONNECTIONS, "Each person reaches your application as themselves").link(CONNECTIONS_TAB);
     if external.is_empty() {
         return c.na("No tool calls an application outside api0.");
     }
@@ -301,7 +306,7 @@ fn per_person_access(f: &Facts, external: &[&ToolRow], shared: &[String]) -> Che
 }
 
 fn microsoft_single_directory(f: &Facts) -> Check {
-    let c = Check::new("microsoft_directory", CONNECTIONS, "Microsoft sign-in is limited to your directory").link(ACCESS_TAB);
+    let c = Check::new("microsoft_directory", CONNECTIONS, "Microsoft sign-in is limited to your directory").link(CONNECTIONS_TAB);
     let mut microsoft = false;
     let mut open: Vec<String> = vec![];
     for conn in &f.connections {
@@ -335,7 +340,7 @@ fn microsoft_single_directory(f: &Facts) -> Check {
 }
 
 fn accounts_match(f: &Facts) -> Check {
-    let c = Check::new("accounts_match", CONNECTIONS, "Connected accounts are known and expected").link(ACCESS_TAB);
+    let c = Check::new("accounts_match", CONNECTIONS, "Connected accounts are known and expected").link(CONNECTIONS_TAB);
     if f.accounts.is_empty() {
         return c.na("Nobody has connected a personal account.");
     }
@@ -453,7 +458,7 @@ fn encrypted(f: &Facts) -> Check {
 }
 
 fn expired_credentials(f: &Facts) -> Check {
-    let c = Check::new("expired_credentials", SECRETS, "No expired personal token is kept").link(ACCESS_TAB);
+    let c = Check::new("expired_credentials", SECRETS, "No expired personal token is kept").link(CONNECTIONS_TAB);
     if f.expired_credentials.is_empty() {
         return c.pass("No stored personal token is past its expiry date.");
     }
@@ -479,7 +484,7 @@ fn stale_keys(f: &Facts) -> Check {
 }
 
 fn ai_region(f: &Facts) -> Check {
-    let c = Check::new("ai_region", AI, "You chose where your messages are processed").link(CHANNELS_TAB);
+    let c = Check::new("ai_region", AI, "You chose where your messages are processed").link(CALLERS_TAB);
     if f.channels == 0 {
         return c.na("No messaging channel is connected. With an AI client of your own, that client's model reads the data.");
     }
@@ -493,7 +498,7 @@ fn ai_region(f: &Facts) -> Check {
         RegionState::Default(r) => c.act(
             Severity::Medium,
             format!("No AI region is chosen, so the assistant answers from the platform's default region: {}.", r.label),
-            "Choose an AI region in the Channels tab to decide where your messages are processed.",
+            "Choose an AI region in Security → Callers, under any chat bot, to decide where your messages are processed.",
         ),
     }
 }
