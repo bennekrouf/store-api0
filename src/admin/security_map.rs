@@ -19,7 +19,9 @@
 //
 // `build` holds every rule and touches no database, so it is tested on its own.
 
-use crate::admin::security_audit::{collect, evaluate, failed, refuse_non_editor, AuditQuery};
+use crate::admin::security_audit::{
+    collect, evaluate, failed, refuse_non_editor, AuditQuery, ACCESS_TAB, CONNECTIONS_TAB, PROFILE_TAB,
+};
 use crate::admin::tenant_overview::{first_party_hosts, host_of, is_first_party, ToolRow};
 use crate::app_log;
 use crate::endpoint_store::tenant_management::get_default_tenant;
@@ -366,8 +368,8 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
                 "low",
                 "Nobody has linked their account",
                 "The bot answers nobody until a person links their chat account to api0.",
-                "Each person gets a code on the Channels page and sends it to the bot.",
-                Some("/?tab=channels"),
+                "Each person gets a code under the gear → Profile → Linked messaging, and sends it to the bot.",
+                Some(PROFILE_TAB),
             ));
         }
         map.add(n);
@@ -416,7 +418,7 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
             "No sign-in method",
             "Nobody can connect from Claude or another AI client: api0 refuses to sign anyone in to this workspace.",
             "Run the setup wizard and choose where your people's accounts live.",
-            Some("/?tab=access"),
+            Some(ACCESS_TAB),
         ));
     }
     if m.idp_issuer.is_some() && (m.idp_client_id.is_none() || !m.idp_secret) {
@@ -426,7 +428,7 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
             "Sign-in is not fully set up",
             "Your identity provider is named, but its application ID or secret is missing, so sign-in fails.",
             "Reopen the setup wizard and enter the application's ID and secret again.",
-            Some("/?tab=access"),
+            Some(ACCESS_TAB),
         ));
     }
     map.add(ws);
@@ -476,8 +478,8 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
                     "high",
                     "Connection settings are missing",
                     format!("Missing: {}. Calls through this connection fail or go out without a credential.", missing.join(", ")),
-                    "Edit this connection in the Connections card and fill in what is missing.",
-                    Some("/?tab=tools"),
+                    "Edit this connection in Security → Connections and fill in what is missing.",
+                    Some(CONNECTIONS_TAB),
                 ));
             }
             if is_microsoft(c) && c.client_id.as_deref().is_some_and(|id| !is_guid(id)) {
@@ -487,7 +489,7 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
                     "The client ID is not a Microsoft application ID",
                     "Microsoft application IDs look like 00000000-0000-0000-0000-000000000000. This one does not: a secret may have been pasted in the Client ID field.",
                     "Copy the Application (client) ID from the app's Overview page in Entra, and replace the secret if it was exposed.",
-                    Some("/?tab=tools"),
+                    Some(CONNECTIONS_TAB),
                 ));
             }
         }
@@ -501,8 +503,8 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
                         "high",
                         "The shared token is missing",
                         "This connection should send a shared token, but none is saved, so calls go out without one.",
-                        "Enter the token again in the setup wizard or the Connections card.",
-                        Some("/?tab=tools"),
+                        "Enter the token again in the setup wizard or Security → Connections.",
+                        Some(CONNECTIONS_TAB),
                     ));
                 }
             }
@@ -526,11 +528,11 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
                     "Nobody has connected yet",
                     "Each person's tools fail until they connect their own account.",
                     if mode == "per_user_oauth" {
-                        "Each person connects once: Settings → My access tokens → Connect."
+                        "Each person connects once, under the gear → Profile → My access tokens → Connect."
                     } else {
-                        "Each person adds their token once: Settings → My access tokens."
+                        "Each person adds their token once, under the gear → Profile → My access tokens."
                     },
-                    None,
+                    Some(PROFILE_TAB),
                 ));
             }
         }
@@ -556,8 +558,8 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
                 "high",
                 "These tools name a connection that does not exist",
                 format!("{} use the connection '{}', which is not set up.", plural(tools.len(), "tool", "tools"), name),
-                "Create the connection in the Connections card, or move these tools to an existing one.",
-                Some("/?tab=tools"),
+                "Create the connection in Security → Connections, or move these tools to an existing one.",
+                Some(CONNECTIONS_TAB),
             );
             f.items = tools.iter().map(|t| t.name.clone()).collect();
             n.findings.push(f);
