@@ -18,6 +18,7 @@ use crate::admin::llm_regions::Region;
 use crate::admin::tenant_overview::{first_party_hosts, host_of, is_first_party, tools_of, ToolRow};
 use crate::admin::tenant_region::{resolve, AssistantRegion};
 use crate::app_log;
+use crate::endpoint_store::api_key_management::REACHES_TENANT;
 use crate::endpoint_store::tenant_management::get_default_tenant;
 use crate::endpoint_store::EndpointStore;
 use crate::infra::secret_box;
@@ -631,7 +632,7 @@ pub(crate) async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts
         &client,
         &format!(
             "SELECT key_name || ' (' || key_prefix || '…)' FROM api_keys
-              WHERE tenant_id = $1 AND is_active
+              WHERE {REACHES_TENANT} AND is_active
                 AND (expires_at IS NULL OR expires_at > NOW())
                 AND COALESCE(last_used, generated_at) < NOW() - INTERVAL '{STALE_KEY_DAYS} days'
               ORDER BY 1"

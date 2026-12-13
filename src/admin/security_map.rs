@@ -24,6 +24,7 @@ use crate::admin::security_audit::{
 };
 use crate::admin::tenant_overview::{first_party_hosts, host_of, is_first_party, ToolRow};
 use crate::app_log;
+use crate::endpoint_store::api_key_management::REACHES_TENANT;
 use crate::endpoint_store::tenant_management::get_default_tenant;
 use crate::endpoint_store::EndpointStore;
 use crate::middleware::internal_secret::require_internal_secret;
@@ -768,12 +769,14 @@ async fn read(store: &EndpointStore, tenant: &str, tools: Vec<ToolRow>) -> Resul
     // The keys a person made, not the ones a chat link issues for itself.
     let keys = client
         .query(
-            "SELECT key_name, key_prefix, email, to_char(last_used, 'YYYY-MM-DD')
-               FROM api_keys
-              WHERE tenant_id = $1 AND is_active
-                AND (expires_at IS NULL OR expires_at > NOW())
-                AND id NOT IN (SELECT api_key_id FROM channel_identities WHERE tenant_id = $1)
-              ORDER BY key_name",
+            &format!(
+                "SELECT key_name, key_prefix, email, to_char(last_used, 'YYYY-MM-DD')
+                   FROM api_keys
+                  WHERE {REACHES_TENANT} AND is_active
+                    AND (expires_at IS NULL OR expires_at > NOW())
+                    AND id NOT IN (SELECT api_key_id FROM channel_identities WHERE tenant_id = $1)
+                  ORDER BY key_name"
+            ),
             &[&tenant],
         )
         .await

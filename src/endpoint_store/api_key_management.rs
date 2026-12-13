@@ -64,7 +64,15 @@ pub fn extract_key_prefix(key: &str) -> String {
     format!("sk_{}", &payload[..end])
 }
 
-/// Get API keys status for a tenant
+/// The keys that reach a workspace's tools, `$1` being its id. A key made when
+/// someone connects a client to another workspace's connector lives in that
+/// person's own workspace (`tenant_id`, which pays for it) but reaches the
+/// other one (`provider_tenant_id`): it is that other workspace's to list and
+/// cut off, not its home's.
+pub(crate) const REACHES_TENANT: &str =
+    "(provider_tenant_id = $1 OR (provider_tenant_id IS NULL AND tenant_id = $1))";
+
+/// Get API keys status for a tenant: the keys that reach it (REACHES_TENANT).
 pub async fn get_api_keys_status(
     store: &EndpointStore,
     tenant_id: &str,
@@ -89,10 +97,13 @@ pub async fn get_api_keys_status(
 
     app_log!(debug, tenant_id = %tenant_id, balance = balance, "Retrieved credit balance from tenant");
 
-    // 2. Count active keys for this tenant
-    let key_count_row = client
+    // 2. Count the active keys that reach this tenant. A key reaching it from
+    // another home workspace is hidden from it by row-level security, so this
+    // reads past it, on the admin connection, with the tenant in the query.
+    let admin = store.get_admin_conn().await?;
+    let key_count_row = admin
         .query_one(
-            "SELECT COUNT(*) FROM api_keys WHERE tenant_id = $1 AND is_active = true",
+            &format!("SELECT COUNT(*) FROM api_keys WHERE {REACHES_TENANT} AND is_active = true"),
             &[&tenant_id],
         )
         .await
@@ -114,12 +125,14 @@ pub async fn get_api_keys_status(
     }
 
     // 3. Get key details
-    let rows = client
+    let rows = admin
         .query(
-            "SELECT id, key_prefix, key_name, generated_at, last_used, usage_count
-            FROM api_keys
-            WHERE tenant_id = $1 AND is_active = true
-            ORDER BY generated_at DESC",
+            &format!(
+                "SELECT id, key_prefix, key_name, generated_at, last_used, usage_count
+                   FROM api_keys
+                  WHERE {REACHES_TENANT} AND is_active = true
+                  ORDER BY generated_at DESC"
+            ),
             &[&tenant_id],
         )
         .await
@@ -151,35 +164,25 @@ pub async fn get_api_keys_status(
     })
 }
 
-/// Revoke a specific API key
+/// Revoke a specific API key: one that reaches the tenant (REACHES_TENANT),
+/// which is what the tenant's key list shows.
 pub async fn revoke_api_key(
     store: &EndpointStore,
     tenant_id: &str,
     key_id: &str,
 ) -> Result<bool, StoreError> {
-    let client = store.get_conn(Some(tenant_id)).await?;
+    // Admin connection, tenant in the query: see get_api_keys_status.
+    let client = store.get_admin_conn().await?;
 
-    let key_exists_row = client
-        .query_opt(
-            "SELECT 1 FROM api_keys WHERE id = $1 AND tenant_id = $2 AND is_active = true",
-            &[&key_id, &tenant_id],
-        )
-        .await
-        .to_store_error()?;
-
-    if key_exists_row.is_none() {
-        return Ok(false);
-    }
-
-    client
+    let revoked = client
         .execute(
-            "UPDATE api_keys SET is_active = false WHERE id = $1 AND tenant_id = $2",
-            &[&key_id, &tenant_id],
+            &format!("UPDATE api_keys SET is_active = false WHERE {REACHES_TENANT} AND id = $2 AND is_active = true"),
+            &[&tenant_id, &key_id],
         )
         .await
         .to_store_error()?;
 
-    Ok(true)
+    Ok(revoked > 0)
 }
 
 /// Revoke all API keys for a tenant
