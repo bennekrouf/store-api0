@@ -113,6 +113,16 @@ fn speech(provider: &str, model: &str, label: &str, origin: &str, minute_price: 
 
 const UNCONFIRMED: &str = "Id and price from a third-party listing — test before use.";
 
+/// The Swiss server's chat model: its price is the server's monthly cost over
+/// the tokens it is expected to serve, so the credit multiplier stays in line
+/// with the other providers'. Set it again once the real cost and use are known.
+const SWISS_PRICING: &str = "UNCONFIRMED — test before use. Equivalent price: the server's fixed monthly cost \
+     spread over its expected tokens (about $2,000 over 4 billion a month), at Mistral's 1:4 input:output ratio. \
+     Tool calls need vLLM's --enable-auto-tool-choice --tool-call-parser mistral.";
+
+const SWISS_SPEECH: &str = "UNCONFIRMED — test before use. Priced as OpenAI's Whisper on the same GPU's fixed cost. \
+     Check vLLM returns segment timestamps (verbose_json) before relying on it for captions.";
+
 /// The list before the super admin saves one.
 pub(crate) fn defaults() -> Vec<CatalogModel> {
     vec![
@@ -150,6 +160,13 @@ pub(crate) fn defaults() -> Vec<CatalogModel> {
             "Segment and word timestamps. Price at its launch, Feb. 2026."),
         speech("openai", "whisper-1", "Whisper", "usa", 0.006,
             "Word and segment timestamps; gpt-4o-transcribe gives none."),
+        // Switzerland: open weights on api0's own server (vLLM), ids as its
+        // --served-model-name. The server costs the same each month whatever
+        // runs on it, so these prices are that cost spread over the use it is
+        // expected to see (SWISS_PRICING), not a provider's rate.
+        entry("swiss", "mistral-small-3.2", "Mistral Small 3.2 24B (self-hosted)", "switzerland", &["code", "chat", "text"],
+            Some((0.40, 1.60)), None, SWISS_PRICING),
+        speech("swiss", "whisper-large-v3-turbo", "Whisper large-v3 turbo (self-hosted)", "switzerland", 0.006, SWISS_SPEECH),
     ]
 }
 
@@ -356,13 +373,17 @@ pub async fn test_model(
             return fail(StatusCode::INTERNAL_SERVER_ERROR, "Could not read the provider key");
         }
     };
+    let Some(url) = p.chat_url() else {
+        let var = p.missing_env().unwrap_or("its address");
+        return fail(StatusCode::BAD_REQUEST, format!("Set {} in store.env before testing {}", var, p.label));
+    };
     let client = match reqwest::Client::builder().timeout(Duration::from_secs(30)).build() {
         Ok(c) => c,
         Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
     let started = Instant::now();
     let sent = client
-        .post(p.chat_url())
+        .post(url)
         .bearer_auth(key)
         .json(&serde_json::json!({
             "model": body.model.trim(),

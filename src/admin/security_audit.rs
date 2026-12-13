@@ -63,7 +63,7 @@ enum Severity {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct Check {
+pub(crate) struct Check {
     id: &'static str,
     section: &'static str,
     title: &'static str,
@@ -124,7 +124,7 @@ enum RegionState {
     Unavailable(&'static Region),
 }
 
-struct Facts {
+pub(crate) struct Facts {
     has_idp: bool,
     idp_issuer: Option<String>,
     has_google_client: bool,
@@ -132,7 +132,7 @@ struct Facts {
     editors: i64,
     stale_invites: Vec<String>,
     connections: Vec<Connection>,
-    tools: Vec<ToolRow>,
+    pub(crate) tools: Vec<ToolRow>,
     own_hosts: Vec<String>,
     encryption_ready: bool,
     unencrypted_secrets: i64,
@@ -175,7 +175,7 @@ fn has_secret_in_url(url: &str) -> bool {
     })
 }
 
-fn evaluate(f: &Facts) -> Vec<Check> {
+pub(crate) fn evaluate(f: &Facts) -> Vec<Check> {
     let external: Vec<&ToolRow> = f.tools.iter().filter(|t| is_external(t, &f.own_hosts)).collect();
     let shared: Vec<String> = f
         .connections
@@ -524,7 +524,7 @@ async fn strings(
     Ok(client.query(sql, &[&tenant]).await?.iter().map(|r| r.get(0)).collect())
 }
 
-async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts, String> {
+pub(crate) async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts, String> {
     let client = store.get_admin_conn().await.map_err(|e| e.to_string())?;
     let e = |e: tokio_postgres::Error| e.to_string();
 
@@ -701,14 +701,14 @@ pub struct AuditQuery {
     pub email: String,
 }
 
-fn failed(what: &str, e: String) -> HttpResponse {
+pub(crate) fn failed(what: &str, e: String) -> HttpResponse {
     app_log!(error, error = %e, "Security audit: {}", what);
     HttpResponse::InternalServerError()
         .json(serde_json::json!({ "success": false, "error": "The audit could not be completed" }))
 }
 
 /// `None` when the caller may use this workspace's audit; otherwise the refusal.
-async fn refuse_non_editor(store: &EndpointStore, tenant_id: &str, email: &str) -> Option<HttpResponse> {
+pub(crate) async fn refuse_non_editor(store: &EndpointStore, tenant_id: &str, email: &str) -> Option<HttpResponse> {
     match can_edit(store, tenant_id, email).await {
         Ok(true) => None,
         Ok(false) => Some(HttpResponse::Forbidden().json(serde_json::json!({
@@ -841,6 +841,7 @@ mod tests {
             forward: false,
             verb: Some("GET".into()),
             has_static_headers: false,
+            connection: None,
         }
     }
 

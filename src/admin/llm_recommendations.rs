@@ -40,6 +40,7 @@ const MIN_CONTEXT: i64 = 128_000;
 const MAX_AGE_SECS: i64 = 365 * 24 * 3600;
 
 /// OpenRouter's author → api0's provider (assistant_config::PROVIDERS) and its region.
+/// None for Switzerland: it runs on api0's own server, which OpenRouter does not list.
 const OPENROUTER_AUTHORS: &[(&str, &str, &str)] = &[
     ("mistralai", "mistral", "europe"),
     ("deepseek", "deepseek", "china"),

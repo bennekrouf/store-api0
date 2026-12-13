@@ -722,6 +722,8 @@ pub(crate) struct ToolRow {
     /// `None` is the MCP envelope, sent as a POST.
     pub verb: Option<String>,
     pub has_static_headers: bool,
+    /// The connection the tool authenticates through; `None` is `default`.
+    pub connection: Option<String>,
 }
 
 /// `(tenant, tool)` for one tenant, or every tenant with `None`.
@@ -736,7 +738,8 @@ async fn tool_rows(
     let explicit = client
         .query(
             "SELECT tenant_id, tool_name, backend_url, forward_identity, http_verb,
-                    (static_headers IS NOT NULL OR static_headers_enc IS NOT NULL)
+                    (static_headers IS NOT NULL OR static_headers_enc IS NOT NULL),
+                    NULLIF(TRIM(connection_name), '')
                FROM mcp_tools
               WHERE is_active = true AND ($1::text IS NULL OR tenant_id = $1::text)",
             &[&tenant],
@@ -761,7 +764,14 @@ async fn tool_rows(
         named.insert((tenant.clone(), name.clone()));
         tools.push((
             tenant,
-            ToolRow { name, url: r.get(2), forward: r.get(3), verb: r.get(4), has_static_headers: r.get(5) },
+            ToolRow {
+                name,
+                url: r.get(2),
+                forward: r.get(3),
+                verb: r.get(4),
+                has_static_headers: r.get(5),
+                connection: r.get(6),
+            },
         ));
     }
     for r in &endpoints {
@@ -779,7 +789,7 @@ async fn tool_rows(
         let url = format!("{}{}", base.trim_end_matches('/'), path);
         tools.push((
             tenant,
-            ToolRow { name, url, forward: r.get(6), verb: Some(r.get(7)), has_static_headers: false },
+            ToolRow { name, url, forward: r.get(6), verb: Some(r.get(7)), has_static_headers: false, connection: None },
         ));
     }
     Ok(tools)
