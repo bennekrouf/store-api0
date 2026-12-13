@@ -110,7 +110,7 @@ pub async fn uploader_llm(store: &EndpointStore) -> UploaderLlm {
             None
         }
     };
-    let chat_url = crate::admin::assistant_config::provider(&provider).map(|p| p.chat_url());
+    let chat_url = crate::admin::assistant_config::provider(&provider).and_then(|p| p.chat_url());
     UploaderLlm { provider, model, api_key, chat_url }
 }
 

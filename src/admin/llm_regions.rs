@@ -1,6 +1,6 @@
 // src/admin/llm_regions.rs
 //
-// What a desktop app's user chooses between: three regions, never a model.
+// What a desktop app's user chooses between: a region, never a model.
 // The super admin puts a provider and one of its models behind each region; the
 // app sends the region's id as its `model` (gateway /v1/chat/completions) and
 // only ever sees the region back: in /v1/models, in the `model` of every
@@ -65,13 +65,20 @@ pub(crate) struct Region {
     pub id: &'static str,
     pub label: &'static str,
     pub flag: &'static str,
+    /// The one provider every task of the region must run on, for a region
+    /// whose point is where it runs; None: any provider.
+    pub only_provider: Option<&'static str>,
 }
 
 /// In the order the apps list them.
 pub(crate) const REGIONS: &[Region] = &[
-    Region { id: "europe", label: "Europe", flag: "🇪🇺" },
-    Region { id: "china", label: "China", flag: "🇨🇳" },
-    Region { id: "usa", label: "United States", flag: "🇺🇸" },
+    Region { id: "europe", label: "Europe", flag: "🇪🇺", only_provider: None },
+    Region { id: "china", label: "China", flag: "🇨🇳", only_provider: None },
+    Region { id: "usa", label: "United States", flag: "🇺🇸", only_provider: None },
+    // Open-weight models on api0's own server in Switzerland (assistant_config's
+    // "swiss"), and nothing else: no task may leave for another provider.
+    // Closed until the super admin opens it (not in DEFAULT_OPEN).
+    Region { id: "switzerland", label: "Switzerland", flag: "🇨🇭", only_provider: Some("swiss") },
 ];
 
 pub(crate) fn region(id: &str) -> Option<&'static Region> {
@@ -158,7 +165,9 @@ fn backing(provider: &str, model: &str, tasks: &[(&str, &str, &str)]) -> Backing
 /// the messaging assistant's chat runs on a lighter model, where the region
 /// has one with a confirmed id and price. A task on the region's own model is
 /// left out. Speech where a provider transcribes with timestamps: none in China
-/// (llm_models::defaults says why).
+/// (llm_models::defaults says why). Switzerland runs only on api0's own server,
+/// for every task, so nothing it is sent leaves for another provider; it stays
+/// off offer until that server's address and key are set and it is opened.
 pub(crate) fn defaults() -> HashMap<String, Backing> {
     HashMap::from([
         // Medium does all three; Codestral and Small cut reviews short.
@@ -176,6 +185,9 @@ pub(crate) fn defaults() -> HashMap<String, Backing> {
         ("usa".to_string(), backing("anthropic", "claude-sonnet-5-5", &[
             ("chat", "anthropic", "claude-haiku-5-5"),
             ("transcribe", "openai", "whisper-1"),
+        ])),
+        ("switzerland".to_string(), backing("swiss", "mistral-small-3.2", &[
+            ("transcribe", "swiss", "whisper-large-v3-turbo"),
         ])),
     ])
 }
@@ -275,9 +287,9 @@ pub async fn get_regions(req: HttpRequest, store: web::Data<Arc<EndpointStore>>)
     if let Some(deny) = require_internal_secret(&req) {
         return deny;
     }
-    let (regions, keyed, catalog, open, default_region) = match (
+    let (regions, stored, catalog, open, default_region) = match (
         read_regions(&store).await,
-        assistant_config::providers_with_key(&store).await,
+        assistant_config::stored_keys(&store).await,
         llm_models::read_catalog(&store).await,
         read_open(&store).await,
         read_default(&store).await,
@@ -288,6 +300,12 @@ pub async fn get_regions(req: HttpRequest, store: web::Data<Arc<EndpointStore>>)
             return fail(StatusCode::INTERNAL_SERVER_ERROR, "Could not read the regions");
         }
     };
+    // Usable: a key saved, and an address (assistant_config::providers_with_key).
+    let keyed: Vec<String> = stored
+        .iter()
+        .filter(|id| assistant_config::provider(id).is_some_and(|p| p.base_url().is_some()))
+        .cloned()
+        .collect();
     let import = crate::admin::model_config::read_ai_config(&store).await;
     let list: Vec<serde_json::Value> = REGIONS
         .iter()
@@ -311,7 +329,9 @@ pub async fn get_regions(req: HttpRequest, store: web::Data<Arc<EndpointStore>>)
             serde_json::json!({
                 "id": p.id,
                 "label": p.label,
-                "key_set": keyed.iter().any(|k| k == p.id),
+                "key_set": stored.iter().any(|k| k == p.id),
+                // The store.env variable its address still needs, if any.
+                "missing_env": p.missing_env(),
             })
         })
         .collect();
@@ -375,7 +395,11 @@ fn checked_pick(
     if !speech && listed.is_speech() {
         return Err(format!("{} only transcribes: choose another model for {}", model, what));
     }
+    // `keyed` is providers_with_key: a server of api0's without its address is not in it.
     if !keyed.iter().any(|k| k == p.id) {
+        if let Some(var) = p.missing_env() {
+            return Err(format!("Set {} in store.env before putting {} behind {}", var, p.label, what));
+        }
         return Err(format!("Add a {} API key before putting it behind {}", p.label, what));
     }
     Ok(Pick { provider: p.id.to_string(), model: model.to_string() })
@@ -400,6 +424,17 @@ fn checked_default(asked: Option<&str>) -> Result<Option<&'static Region>, Strin
         .ok_or_else(|| format!("'{}' is not a region: there is always a default region", id))
 }
 
+/// A pick the region allows: on its one provider, when it has one.
+fn allowed(r: &Region, pick: Pick, what: &str) -> Result<Pick, String> {
+    match r.only_provider {
+        Some(only) if pick.provider != only => {
+            let label = assistant_config::provider(only).map_or(only, |p| p.label);
+            Err(format!("{} runs only on {}: choose one of its models for {}", r.label, label, what))
+        }
+        _ => Ok(pick),
+    }
+}
+
 /// The regions as saved, or what is wrong with the request.
 fn validate(choices: &[RegionChoice], keyed: &[String], catalog: &[CatalogModel]) -> Result<HashMap<String, Backing>, String> {
     let mut out = HashMap::new();
@@ -414,14 +449,14 @@ fn validate(choices: &[RegionChoice], keyed: &[String], catalog: &[CatalogModel]
             }
             continue;
         }
-        let main = checked_pick(&c.provider, &c.model, r.label, false, keyed, catalog)?;
+        let main = allowed(r, checked_pick(&c.provider, &c.model, r.label, false, keyed, catalog)?, r.label)?;
         let mut tasks = BTreeMap::new();
         for (task, t) in chosen {
             let Some(task) = llm_models::TASKS.iter().find(|x| **x == task.trim()) else {
                 return Err(format!("Unknown task '{}' for {}", task, r.label));
             };
             let what = format!("{} {}", r.label, task);
-            let pick = checked_pick(&t.provider, &t.model, &what, *task == llm_models::SPEECH, keyed, catalog)?;
+            let pick = allowed(r, checked_pick(&t.provider, &t.model, &what, *task == llm_models::SPEECH, keyed, catalog)?, &what)?;
             // The region's own model already runs it.
             if pick != main {
                 tasks.insert(task.to_string(), pick);
@@ -689,6 +724,28 @@ mod tests {
         assert_eq!(d["europe"].for_task(Some("transcribe"), &keyed), ("mistral", "mistral-medium-latest"), "a chat call naming it");
         assert_eq!(d["usa"].speech(&keyed), None, "no OpenAI key");
         assert_eq!(d["china"].speech(&keyed), None);
+        let swiss = vec!["swiss".to_string()];
+        assert_eq!(d["switzerland"].speech(&swiss), Some(("swiss", "whisper-large-v3-turbo")));
+    }
+
+    #[test]
+    fn switzerland_is_closed_and_runs_only_on_the_swiss_server() {
+        assert!(!parse_open(None).iter().any(|id| id == "switzerland"), "closed until opened");
+        assert_eq!(REGIONS.last().map(|r| r.id), Some("switzerland"), "listed after the others");
+        let d = defaults();
+        assert!(d["switzerland"].picks().all(|(p, _)| p == "swiss"), "no task leaves Switzerland");
+        assert!(live(&d, &["mistral".to_string()]).iter().all(|(r, _)| r.id != "switzerland"), "no key: not live");
+
+        let keyed = vec!["swiss".to_string(), "mistral".to_string()];
+        let catalog = llm_models::defaults();
+        let swiss = || choice("switzerland", "swiss", "mistral-small-3.2");
+        assert!(validate(&[swiss()], &keyed, &catalog).is_ok());
+        assert!(validate(&[choice("switzerland", "mistral", "mistral-medium-latest")], &keyed, &catalog).is_err());
+        assert!(
+            validate(&[with_task(swiss(), "code", "mistral", "devstral-2512")], &keyed, &catalog).is_err(),
+            "a task may not leave Switzerland"
+        );
+        assert!(validate(&[with_task(swiss(), "transcribe", "mistral", "voxtral-mini-latest")], &keyed, &catalog).is_err());
     }
 
     #[test]
