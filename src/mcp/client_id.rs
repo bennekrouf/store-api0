@@ -4,6 +4,7 @@
 
 use crate::app_log;
 use crate::endpoint_store::tenant_management::{get_tenant_by_mcp_client_id, set_mcp_client_id};
+use crate::endpoint_store::tenant_members::may_connect;
 use crate::endpoint_store::EndpointStore;
 use actix_web::{web, HttpResponse, Responder};
 use serde::Deserialize;
@@ -53,6 +54,9 @@ pub struct SetClientIdBody {
     /// Let people sign in with their own api0 account. Omitted leaves it as it is —
     /// saving a client id must not silently widen who can reach this workspace.
     pub allow_api0_signin: Option<bool>,
+    /// With api0 sign-in: only members and invited people (true), or any api0
+    /// account (false). Omitted leaves it as it is.
+    pub api0_signin_members_only: Option<bool>,
 }
 
 /// Dashboard calls PUT /api/user/mcp-client-id
@@ -70,6 +74,7 @@ pub async fn set_client_id_handler(
         as_ref(&body.mcp_client_id),
         as_ref(&body.google_client_id),
         body.allow_api0_signin,
+        body.api0_signin_members_only,
     )
     .await
     {
@@ -80,12 +85,39 @@ pub async fn set_client_id_handler(
                 mcp_client_id = ?body.mcp_client_id,
                 google_client_id = ?body.google_client_id,
                 allow_api0_signin = ?body.allow_api0_signin,
+                api0_signin_members_only = ?body.api0_signin_members_only,
                 "tenant sign-in configuration updated"
             );
             HttpResponse::Ok().json(serde_json::json!({ "success": true }))
         }
         Err(e) => {
             app_log!(error, error = %e, "set_mcp_client_id failed");
+            HttpResponse::InternalServerError().json(serde_json::json!({ "success": false }))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MayConnectQuery {
+    pub tenant_id: String,
+    pub email: String,
+}
+
+/// Gateway calls GET /api/tenant/may-connect?tenant_id=…&email=… before it
+/// issues a sign-in code for a workspace: `{ allowed, reason? }`.
+pub async fn may_connect_handler(
+    store: web::Data<Arc<EndpointStore>>,
+    query: web::Query<MayConnectQuery>,
+) -> impl Responder {
+    match may_connect(&store, &query.tenant_id, &query.email).await {
+        Ok(Ok(())) => HttpResponse::Ok().json(serde_json::json!({ "success": true, "allowed": true })),
+        Ok(Err(reason)) => {
+            app_log!(warn, tenant_id = %query.tenant_id, email = %query.email, reason = %reason,
+                "Refused a connection to a workspace");
+            HttpResponse::Ok().json(serde_json::json!({ "success": true, "allowed": false, "reason": reason }))
+        }
+        Err(e) => {
+            app_log!(error, error = %e, "may_connect failed");
             HttpResponse::InternalServerError().json(serde_json::json!({ "success": false }))
         }
     }
