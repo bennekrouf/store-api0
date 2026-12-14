@@ -137,6 +137,8 @@ pub(crate) struct Facts {
     idp_issuer: Option<String>,
     has_google_client: bool,
     open_sign_in: bool,
+    /// api0 accounts may sign in, members and invited people only.
+    members_sign_in: bool,
     editors: i64,
     stale_invites: Vec<String>,
     connections: Vec<Connection>,
@@ -236,6 +238,9 @@ fn sign_in(f: &Facts, shared: &[String]) -> Check {
     }
     if f.has_google_client {
         return c.pass("People sign in through your own Google client.");
+    }
+    if f.members_sign_in {
+        return c.pass("Only your members and the people you invited can connect with their api0 account.");
     }
     c.na("No sign-in method is set up, so nobody can connect from an AI client yet.")
 }
@@ -538,7 +543,8 @@ pub(crate) async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts
 
     let t = client
         .query_one(
-            "SELECT idp_issuer, idp_client_id, idp_client_secret IS NOT NULL, google_client_id, allow_api0_signin
+            "SELECT idp_issuer, idp_client_id, idp_client_secret IS NOT NULL, google_client_id,
+                    allow_api0_signin AND NOT api0_signin_members_only, allow_api0_signin
                FROM tenants WHERE id = $1",
             &[&tenant],
         )
@@ -686,7 +692,9 @@ pub(crate) async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts
         has_idp,
         idp_issuer: issuer,
         has_google_client: filled(t.get(3)).is_some(),
+        // Open means any api0 account; api0 sign-in for members only is not.
         open_sign_in: t.get(4),
+        members_sign_in: t.get(5),
         editors,
         stale_invites,
         connections,
@@ -860,6 +868,7 @@ mod tests {
             idp_issuer: Some("https://login.microsoftonline.com/1111-2222/v2.0".into()),
             has_google_client: false,
             open_sign_in: false,
+            members_sign_in: false,
             editors: 2,
             stale_invites: vec![],
             connections: vec![Connection {

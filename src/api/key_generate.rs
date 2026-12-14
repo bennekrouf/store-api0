@@ -24,6 +24,30 @@ pub async fn generate_api_key(
         "Received HTTP generate API key request"
     );
 
+    // A key for a workspace's tools is that workspace's to give: the same rule
+    // the gateway applies before it issues a sign-in code, checked again here
+    // so nothing else that asks for a key gets around it.
+    if let Some(provider) = provider_tenant_id {
+        match crate::endpoint_store::tenant_members::may_connect(&store, provider, email).await {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                app_log!(warn, email = %email, provider_tenant_id = %provider, reason = %reason,
+                    "Refused a consumer key");
+                return HttpResponse::Forbidden().json(serde_json::json!({
+                    "success": false,
+                    "error": reason,
+                }));
+            }
+            Err(e) => {
+                app_log!(error, error = %e, "Could not check who may connect");
+                return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "success": false,
+                    "error": "Could not check access to this workspace",
+                }));
+            }
+        }
+    }
+
     match generate_api_key_with_provider(&store, email, key_name, explicit_tenant_id, provider_tenant_id).await {
         Ok((key, key_prefix, _)) => {
             app_log!(info, email = %email, key_prefix = %key_prefix, "Successfully generated API key");

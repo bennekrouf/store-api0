@@ -101,6 +101,19 @@ pub async fn generate_self_service_key(
 
     drop(client); // release before the tenant resolution calls below
 
+    // Only the people the workspace lets in (see `may_connect`).
+    match crate::endpoint_store::tenant_members::may_connect(&store, &provider_tenant_id, &consumer_email).await {
+        Ok(Ok(())) => {}
+        Ok(Err(reason)) => {
+            return HttpResponse::Forbidden().json(serde_json::json!({ "success": false, "error": reason }));
+        }
+        Err(e) => {
+            app_log!(error, error = %e, "Could not check who may connect");
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"success":false,"error":"Database error"}));
+        }
+    }
+
     // 2. Ensure the consumer has a personal tenant row
     let consumer_tenant = match get_or_create_personal_tenant(&store, &consumer_email).await {
         Ok(t) => t,

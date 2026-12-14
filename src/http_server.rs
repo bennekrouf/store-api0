@@ -4,7 +4,7 @@ use crate::mcp::downstream_auth::{
     delete_downstream_connection_handler, get_downstream_auth_handler,
     get_downstream_auth_by_id_handler, save_downstream_auth_handler,
 };
-use crate::mcp::client_id::{get_by_client_id_handler, set_client_id_handler};
+use crate::mcp::client_id::{get_by_client_id_handler, may_connect_handler, set_client_id_handler};
 use crate::admin::model_config::{get_ai_config_public, get_model_config, update_model_config};
 use crate::admin::connectors_overview::{connectors_overview, messaging_channels_for_tenant};
 use crate::admin::tenant_overview::{
@@ -378,6 +378,7 @@ pub async fn start_http_server(
                             .route("/tenant/downstream-auth/{tenant_id}", web::get().to(get_downstream_auth_by_id_handler))
                             // Per-provider OAuth client ID resolution
                             .route("/tenant/by-client-id/{client_id}", web::get().to(get_by_client_id_handler))
+                            .route("/tenant/may-connect", web::get().to(may_connect_handler))
                             .route("/user/mcp-client-id", web::put().to(set_client_id_handler))
                             // Governance / stats: all MCP requests for the tenant
                             .route("/tenant/stats/{email}", web::get().to(get_tenant_stats))

@@ -91,6 +91,8 @@ pub(crate) struct MapFacts {
     pub idp_secret: bool,
     pub google_client_id: Option<String>,
     pub allow_api0: bool,
+    /// With api0 sign-in, only members and invited people.
+    pub api0_members_only: bool,
     /// `(email, role)`.
     pub members: Vec<(String, String)>,
     /// `(channel, email)`.
@@ -324,6 +326,8 @@ fn sign_in_method(m: &MapFacts) -> &'static str {
         }
     } else if m.google_client_id.is_some() {
         "Google Workspace"
+    } else if m.allow_api0 && m.api0_members_only {
+        "api0 accounts, members only"
     } else if m.allow_api0 {
         "api0 accounts"
     } else {
@@ -404,7 +408,7 @@ pub(crate) fn build(m: &MapFacts, checks: &[Value]) -> Map {
         fact(&mut ws, "Google client", short(g));
     }
     if m.allow_api0 {
-        fact(&mut ws, "Open to any api0 account", "yes");
+        fact(&mut ws, "Open to any api0 account", if m.api0_members_only { "no, members only" } else { "yes" });
     }
     fact(&mut ws, "Owners and admins", listed(admins.iter().cloned()));
     fact(&mut ws, "Members", m.members.len().to_string());
@@ -743,7 +747,7 @@ async fn read(store: &EndpointStore, tenant: &str, tools: Vec<ToolRow>) -> Resul
     let t = client
         .query_one(
             "SELECT mcp_client_id, idp_issuer, idp_client_id, idp_client_secret IS NOT NULL,
-                    google_client_id, allow_api0_signin
+                    google_client_id, allow_api0_signin, api0_signin_members_only
                FROM tenants WHERE id = $1",
             &[&tenant],
         )
@@ -861,6 +865,7 @@ async fn read(store: &EndpointStore, tenant: &str, tools: Vec<ToolRow>) -> Resul
         idp_secret: t.get(3),
         google_client_id: filled(t.get(4)),
         allow_api0: t.get(5),
+        api0_members_only: t.get(6),
         members,
         links,
         keys,
@@ -973,6 +978,7 @@ mod tests {
             idp_secret: true,
             google_client_id: None,
             allow_api0: false,
+            api0_members_only: true,
             members: vec![("ada@example.com".into(), "owner".into()), ("bob@example.com".into(), "member".into())],
             links: vec![("teams".into(), "ada@example.com".into())],
             keys: vec![Key { name: "ci".into(), prefix: "sk_live_ab".into(), owner: "ada@example.com".into(), last_used: None }],

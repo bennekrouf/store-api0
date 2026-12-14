@@ -108,26 +108,27 @@ pub async fn get_downstream_auth_handler(
     // The identity provider is surfaced as issuer and client id only — never the
     // secret. The dashboard needs to know one is configured, because at authorize
     // time it takes precedence over every other sign-in method.
-    let (mcp_client_id, google_client_id, allow_api0_signin, idp_issuer, idp_client_id): (
+    let (mcp_client_id, google_client_id, allow_api0_signin, idp_issuer, idp_client_id, api0_signin_members_only): (
         Option<String>,
         Option<String>,
         bool,
         Option<String>,
         Option<String>,
+        bool,
     ) = match store.get_conn(Some(&tenant.id)).await {
         Ok(client) => client
             .query_opt(
                 "SELECT mcp_client_id, google_client_id, allow_api0_signin,
-                        idp_issuer, idp_client_id
+                        idp_issuer, idp_client_id, api0_signin_members_only
                  FROM tenants WHERE id = $1",
                 &[&tenant.id],
             )
             .await
             .ok()
             .flatten()
-            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
-            .unwrap_or((None, None, false, None, None)),
-        Err(_) => (None, None, false, None, None),
+            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5)))
+            .unwrap_or((None, None, false, None, None, true)),
+        Err(_) => (None, None, false, None, None, true),
     };
 
     let connections = list_downstream_connections(&store, &tenant.id)
@@ -144,6 +145,7 @@ pub async fn get_downstream_auth_handler(
             "mcp_client_id": mcp_client_id,
             "google_client_id": google_client_id,
             "allow_api0_signin": allow_api0_signin,
+            "api0_signin_members_only": api0_signin_members_only,
             "idp_issuer": idp_issuer,
             "idp_client_id": idp_client_id
         })),
@@ -174,6 +176,7 @@ pub async fn get_downstream_auth_handler(
             "mcp_client_id": mcp_client_id,
             "google_client_id": google_client_id,
             "allow_api0_signin": allow_api0_signin,
+            "api0_signin_members_only": api0_signin_members_only,
             "idp_issuer": idp_issuer,
             "idp_client_id": idp_client_id
         })),
