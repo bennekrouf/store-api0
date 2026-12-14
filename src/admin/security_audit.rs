@@ -50,6 +50,8 @@ pub(crate) const CALLERS_TAB: &str = "/?view=security&tab=callers";
 pub(crate) const TOOLS_TAB: &str = "/?view=endpoints";
 /// A person's own page: their access tokens and linked chat accounts.
 pub(crate) const PROFILE_TAB: &str = "/?view=settings&tab=profile";
+/// Not a page: the dashboard shows a button that sends the finding to api0 support.
+pub(crate) const SUPPORT: &str = "support";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -440,19 +442,19 @@ fn write_tools(tools: &[ToolRow]) -> Check {
 }
 
 fn encrypted(f: &Facts) -> Check {
-    let c = Check::new("encrypted", SECRETS, "Stored secrets are encrypted");
+    let c = Check::new("encrypted", SECRETS, "Stored secrets are encrypted").link(SUPPORT);
     if !f.encryption_ready {
         return c.act(
             Severity::High,
             "Encryption is not switched on for this api0 service.",
-            "Contact api0 support.",
+            "Ask api0 support to switch it on.",
         );
     }
     if f.unencrypted_secrets > 0 {
         return c.act(
             Severity::High,
             format!("{} still stored without encryption.", plural(f.unencrypted_secrets as usize, "secret is", "secrets are")),
-            "Contact api0 support to finish encrypting them.",
+            "Ask api0 support to finish encrypting them.",
         );
     }
     c.pass("Every secret saved for this workspace is encrypted (AES-256-GCM).")
