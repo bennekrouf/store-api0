@@ -77,7 +77,6 @@ struct TenantFacts {
     api_key_count: i64,
     consumer_count: i64,
     has_downstream_auth: bool,
-    has_shared_credential: bool,
     has_live_plan: bool,
 }
 
@@ -120,17 +119,6 @@ fn diagnose(t: &TenantFacts, leaks: &[serde_json::Value]) -> Vec<serde_json::Val
         out.push(serde_json::json!({"severity": severity, "text": text}));
     };
 
-    // A shared credential plus open sign-in: a stranger who connects borrows it.
-    if t.allow_api0_signin && t.has_shared_credential {
-        push(
-            "risk",
-            "Any api0 account can connect, and this tenant holds a shared downstream \
-             credential — whoever connects borrows it. Use a Google Client ID, or switch \
-             to per-user credentials."
-                .into(),
-        );
-    }
-
     // forward_identity defaults to on, so a third-party tool leaks until somebody
     // remembers to switch it off — and nothing fails while it does.
     if !leaks.is_empty() {
@@ -150,13 +138,6 @@ fn diagnose(t: &TenantFacts, leaks: &[serde_json::Value]) -> Vec<serde_json::Val
                 sample.join(", "),
                 more
             ),
-        );
-    }
-
-    if t.allow_api0_signin && t.member_count == 0 {
-        push(
-            "risk",
-            "Open to any api0 account but has no members — nobody is meant to be using it.".into(),
         );
     }
 
@@ -418,10 +399,6 @@ pub async fn tenants_overview(
         let idp_issuer: Option<String> = r.get(24);
         let idp_client_id: Option<String> = r.get(25);
         let has_oauth_secret = r.get::<_, Option<bool>>(27).unwrap_or(false);
-        // A client-credentials secret is one machine identity for every caller.
-        // A per-user OAuth secret only identifies the app; each person still
-        // needs their own token.
-        let shared_oauth = has_oauth_secret && auth_mode == "client_credentials";
         let facts = TenantFacts {
             name: r.get(1),
             mcp_client_id: r.get(4),
@@ -436,7 +413,6 @@ pub async fn tenants_overview(
             api_key_count: r.get(11),
             has_downstream_auth: r.get(12),
             consumer_count: r.get(22),
-            has_shared_credential: has_bearer || has_sa || has_headers || shared_oauth,
             has_live_plan: r.get::<_, Option<String>>(30).is_some(),
         };
         let findings = diagnose(&facts, &tenant_leaks);
@@ -851,7 +827,6 @@ mod identity_leak_tests {
             api_key_count: 0,
             consumer_count: 0,
             has_downstream_auth: false,
-            has_shared_credential: false,
             has_live_plan: false,
         }
     }
@@ -901,11 +876,10 @@ mod identity_leak_tests {
     }
 
     #[test]
-    fn open_sign_in_with_a_shared_credential_is_a_risk() {
-        let t = TenantFacts { allow_api0_signin: true, has_shared_credential: true, ..facts() };
-        let f = diagnose(&t, &[]);
-        assert!(has_risk(&f));
-        assert!(in_view("risk", &t, &f) && in_view("attention", &t, &f));
+    fn api0_sign_in_is_no_risk_on_its_own() {
+        // api0 sign-in admits members and invited people only.
+        let t = TenantFacts { allow_api0_signin: true, member_count: 0, ..facts() };
+        assert!(!has_risk(&diagnose(&t, &[])));
     }
 
     #[test]

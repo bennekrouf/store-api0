@@ -51,12 +51,10 @@ pub struct SetClientIdBody {
     /// end-users via Google Identity Services (not Firebase-specific).
     #[serde(default, deserialize_with = "crate::admin::tenant_overview::double_option")]
     pub google_client_id: Option<Option<String>>,
-    /// Let people sign in with their own api0 account. Omitted leaves it as it is —
+    /// Let the workspace's members and invited people sign in with their api0
+    /// account (never anyone else's). Omitted leaves it as it is —
     /// saving a client id must not silently widen who can reach this workspace.
     pub allow_api0_signin: Option<bool>,
-    /// With api0 sign-in: only members and invited people (true), or any api0
-    /// account (false). Omitted leaves it as it is.
-    pub api0_signin_members_only: Option<bool>,
 }
 
 /// Dashboard calls PUT /api/user/mcp-client-id
@@ -74,7 +72,6 @@ pub async fn set_client_id_handler(
         as_ref(&body.mcp_client_id),
         as_ref(&body.google_client_id),
         body.allow_api0_signin,
-        body.api0_signin_members_only,
     )
     .await
     {
@@ -85,7 +82,6 @@ pub async fn set_client_id_handler(
                 mcp_client_id = ?body.mcp_client_id,
                 google_client_id = ?body.google_client_id,
                 allow_api0_signin = ?body.allow_api0_signin,
-                api0_signin_members_only = ?body.api0_signin_members_only,
                 "tenant sign-in configuration updated"
             );
             HttpResponse::Ok().json(serde_json::json!({ "success": true }))

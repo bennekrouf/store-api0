@@ -573,7 +573,6 @@ impl EndpointStore {
         mcp_client_id: Option<Option<&str>>,
         google_client_id: Option<Option<&str>>,
         allow_api0_signin: Option<bool>,
-        api0_signin_members_only: Option<bool>,
     ) -> Result<(), StoreError> {
         tenant_management::set_mcp_client_id(
             self,
@@ -581,7 +580,6 @@ impl EndpointStore {
             mcp_client_id,
             google_client_id,
             allow_api0_signin,
-            api0_signin_members_only,
         )
         .await
     }

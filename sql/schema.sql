@@ -603,11 +603,9 @@ ALTER TABLE mcp_tools              ADD COLUMN IF NOT EXISTS static_headers_enc  
 -- shared downstream credential, where connecting would borrow it.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS allow_api0_signin BOOLEAN NOT NULL DEFAULT FALSE;
 
--- Who may sign in with an api0 account. On (the default, existing tenants
--- included): only the workspace's members and the people it has invited. Off:
--- any api0 account, for a public product whose users are the public. A tenant
--- with its own Google client or identity provider leaves this to that provider.
-ALTER TABLE tenants ADD COLUMN IF NOT EXISTS api0_signin_members_only BOOLEAN NOT NULL DEFAULT TRUE;
+-- api0 sign-in lets in only the workspace's members and the people it invited:
+-- a workspace open to every api0 account is no longer an option.
+ALTER TABLE tenants DROP COLUMN IF EXISTS api0_signin_members_only;
 
 -- ── Verifying a per-user credential on save ──────────────────────────────────
 -- A pasted token is a bearer credential: whoever holds it acts as its owner, and

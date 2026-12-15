@@ -580,11 +580,10 @@ pub async fn leave(store: &EndpointStore, caller: &str) -> Result<(), MemberErro
 /// `Ok(())`, or the reason to give them.
 ///
 /// A workspace with its own Google client or identity provider leaves this to
-/// that provider. One that lets people in with their api0 account lets in its
-/// members and the people it invited, unless it is set open to every api0
-/// account (`api0_signin_members_only` off), as a public product is. Without
-/// that, "api0 accounts" would mean anyone with one, which is how a stranger's
-/// account could reach an internal workspace's tools.
+/// that provider. One that lets people in with their api0 account lets in only
+/// its members and the people its owners and admins invited: "api0 accounts"
+/// never means anyone with one, which is how a stranger's account could reach
+/// another workspace's tools.
 pub async fn may_connect(
     store: &EndpointStore,
     tenant_id: &str,
@@ -594,8 +593,7 @@ pub async fn may_connect(
     let client = store.get_admin_conn().await?;
     let Some(row) = client
         .query_opt(
-            "SELECT COALESCE(google_client_id, ''), COALESCE(idp_issuer, ''),
-                    allow_api0_signin, api0_signin_members_only
+            "SELECT COALESCE(google_client_id, ''), COALESCE(idp_issuer, ''), allow_api0_signin
                FROM tenants WHERE id = $1",
             &[&tenant_id],
         )
@@ -606,16 +604,12 @@ pub async fn may_connect(
     let google: String = row.get(0);
     let idp: String = row.get(1);
     let api0_signin: bool = row.get(2);
-    let members_only: bool = row.get(3);
 
     if !google.trim().is_empty() || !idp.trim().is_empty() {
         return Ok(Ok(()));
     }
     if !api0_signin {
         return Ok(Err("This workspace has no sign-in method configured yet"));
-    }
-    if !members_only {
-        return Ok(Ok(()));
     }
     let known = client
         .query_opt(
@@ -837,23 +831,18 @@ mod db_tests {
         // No sign-in method yet: nobody.
         assert!(may_connect(&store, &ws, &member).await.unwrap().is_err());
 
-        // api0 accounts, members only by default.
+        // api0 accounts: members and invited people only.
         crate::endpoint_store::tenant_management::set_mcp_client_id(
-            &store, &owner, None, None, Some(true), None).await.unwrap();
+            &store, &owner, None, None, Some(true)).await.unwrap();
         assert!(may_connect(&store, &ws, &owner).await.unwrap().is_ok());
         assert!(may_connect(&store, &ws, &member.to_uppercase()).await.unwrap().is_ok());
         assert!(may_connect(&store, &ws, &invited).await.unwrap().is_ok(), "a pending invite counts");
         let refused = may_connect(&store, &ws, &stranger).await.unwrap();
         assert!(refused.unwrap_err().contains("Only members"));
 
-        // Opened to every api0 account, as a public product is.
+        // Its own Google client decides instead.
         crate::endpoint_store::tenant_management::set_mcp_client_id(
-            &store, &owner, None, None, None, Some(false)).await.unwrap();
-        assert!(may_connect(&store, &ws, &stranger).await.unwrap().is_ok());
-
-        // Members only again; its own Google client then decides instead.
-        crate::endpoint_store::tenant_management::set_mcp_client_id(
-            &store, &owner, None, Some(Some("g-client")), None, Some(true)).await.unwrap();
+            &store, &owner, None, Some(Some("g-client")), None).await.unwrap();
         assert!(may_connect(&store, &ws, &stranger).await.unwrap().is_ok());
 
         assert!(may_connect(&store, "no-such-tenant", &owner).await.unwrap().is_err());
