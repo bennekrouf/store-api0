@@ -426,7 +426,6 @@ pub async fn set_mcp_client_id(
     mcp_client_id: Option<Option<&str>>,
     google_client_id: Option<Option<&str>>,
     allow_api0_signin: Option<bool>,
-    api0_signin_members_only: Option<bool>,
 ) -> Result<(), StoreError> {
     let tenant = get_default_tenant(store, email).await?;
     let client = store.get_admin_conn().await?;
@@ -439,8 +438,7 @@ pub async fn set_mcp_client_id(
             "UPDATE tenants
              SET mcp_client_id     = CASE WHEN $1 THEN $2 ELSE mcp_client_id END,
                  google_client_id  = CASE WHEN $3 THEN $4 ELSE google_client_id END,
-                 allow_api0_signin = COALESCE($5, allow_api0_signin),
-                 api0_signin_members_only = COALESCE($7, api0_signin_members_only)
+                 allow_api0_signin = COALESCE($5, allow_api0_signin)
              WHERE id = $6",
             &[
                 &mcp_client_id.is_some(),
@@ -449,7 +447,6 @@ pub async fn set_mcp_client_id(
                 &google_client_id.flatten(),
                 &allow_api0_signin,
                 &tenant.id,
-                &api0_signin_members_only,
             ],
         )
         .await

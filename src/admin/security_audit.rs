@@ -136,8 +136,7 @@ pub(crate) struct Facts {
     has_idp: bool,
     idp_issuer: Option<String>,
     has_google_client: bool,
-    open_sign_in: bool,
-    /// api0 accounts may sign in, members and invited people only.
+    /// api0 accounts may sign in: members and invited people only.
     members_sign_in: bool,
     editors: i64,
     stale_invites: Vec<String>,
@@ -196,7 +195,7 @@ pub(crate) fn evaluate(f: &Facts) -> Vec<Check> {
         .collect();
 
     vec![
-        sign_in(f, &shared),
+        sign_in(f),
         editors(f),
         invites(f),
         former_people(f),
@@ -215,24 +214,8 @@ pub(crate) fn evaluate(f: &Facts) -> Vec<Check> {
     ]
 }
 
-fn sign_in(f: &Facts, shared: &[String]) -> Check {
+fn sign_in(f: &Facts) -> Check {
     let c = Check::new("sign_in", ACCESS, "Sign-in is limited to your people").link(ACCESS_TAB);
-    if f.open_sign_in && !shared.is_empty() {
-        return c
-            .act(
-                Severity::High,
-                "Any api0 account can connect to this workspace, and it holds a shared credential. Whoever connects uses it.",
-                "Set up your identity provider, or give each person their own credential.",
-            )
-            .items(shared.to_vec());
-    }
-    if f.open_sign_in {
-        return c.act(
-            Severity::Medium,
-            "Any api0 account can connect to this workspace.",
-            "Set up your identity provider so that only your directory can sign in.",
-        );
-    }
     if f.has_idp {
         return c.pass("People sign in through your own identity provider.");
     }
@@ -543,8 +526,7 @@ pub(crate) async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts
 
     let t = client
         .query_one(
-            "SELECT idp_issuer, idp_client_id, idp_client_secret IS NOT NULL, google_client_id,
-                    allow_api0_signin AND NOT api0_signin_members_only, allow_api0_signin
+            "SELECT idp_issuer, idp_client_id, idp_client_secret IS NOT NULL, google_client_id, allow_api0_signin
                FROM tenants WHERE id = $1",
             &[&tenant],
         )
@@ -692,9 +674,7 @@ pub(crate) async fn collect(store: &EndpointStore, tenant: &str) -> Result<Facts
         has_idp,
         idp_issuer: issuer,
         has_google_client: filled(t.get(3)).is_some(),
-        // Open means any api0 account; api0 sign-in for members only is not.
-        open_sign_in: t.get(4),
-        members_sign_in: t.get(5),
+        members_sign_in: t.get(4),
         editors,
         stale_invites,
         connections,
@@ -867,7 +847,6 @@ mod tests {
             has_idp: true,
             idp_issuer: Some("https://login.microsoftonline.com/1111-2222/v2.0".into()),
             has_google_client: false,
-            open_sign_in: false,
             members_sign_in: false,
             editors: 2,
             stale_invites: vec![],
@@ -903,7 +882,6 @@ mod tests {
     #[test]
     fn every_action_says_what_to_do_and_how_urgent() {
         let mut f = clean();
-        f.open_sign_in = true;
         f.editors = 1;
         f.region = RegionState::Default(&crate::admin::llm_regions::REGIONS[0]);
         f.unencrypted_secrets = 2;
@@ -913,12 +891,12 @@ mod tests {
     }
 
     #[test]
-    fn open_sign_in_is_worse_with_a_shared_credential() {
+    fn api0_sign_in_counts_as_limited_to_members() {
         let mut f = clean();
-        f.open_sign_in = true;
-        assert_eq!(check(&f, "sign_in").severity, Some(Severity::Medium));
-        f.connections[0].mode = "static_bearer".into();
-        assert_eq!(check(&f, "sign_in").severity, Some(Severity::High));
+        f.has_idp = false;
+        f.has_google_client = false;
+        f.members_sign_in = true;
+        assert_eq!(check(&f, "sign_in").status, Status::Pass);
     }
 
     #[test]
