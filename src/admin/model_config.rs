@@ -114,6 +114,27 @@ pub async fn uploader_llm(store: &EndpointStore) -> UploaderLlm {
     UploaderLlm { provider, model, api_key, chat_url }
 }
 
+/// GET /api/internal/uploader-llm — what the gateway sends the uploader with a
+/// file it formats itself (the setup wizard's import goes through the gateway,
+/// not through the store's own upload routes): the provider, model and key the
+/// super admin chose in the dashboard, plus the provider's chat URL. Carries a
+/// key, so it needs X-Internal-Secret and is never reachable from a browser.
+pub async fn internal_uploader_llm(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+) -> impl Responder {
+    if let Some(deny) = crate::middleware::internal_secret::require_internal_secret(&req) {
+        return deny;
+    }
+    let llm = uploader_llm(&store).await;
+    HttpResponse::Ok().json(serde_json::json!({
+        "provider": llm.provider,
+        "model": llm.model,
+        "api_key": llm.api_key,
+        "chat_url": llm.chat_url,
+    }))
+}
+
 pub async fn get_model_config(
     req: HttpRequest,
     store: web::Data<Arc<EndpointStore>>,

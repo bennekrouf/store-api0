@@ -296,6 +296,7 @@ pub async fn start_http_server(
                             .route("/internal/email/consent/{email}", web::get().to(crate::email::unsubscribe::consent_handler))
                             .route("/internal/email/consent", web::put().to(crate::email::unsubscribe::set_consent_handler))
                             .route("/admin/broadcast/whats-new", web::post().to(broadcast_whats_new_handler))
+                            .route("/internal/uploader-llm", web::get().to(crate::admin::model_config::internal_uploader_llm))
                             // Public AI config (no auth — internal network read for ai-uploader)
                             .route("/system/ai-config", web::get().to(get_ai_config_public))
                             // Tenant access verification
