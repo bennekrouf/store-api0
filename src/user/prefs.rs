@@ -7,6 +7,13 @@
 //   GET   /api/internal/user-prefs/{app}/{email}   — read (empty object if none)
 //   PUT   /api/internal/user-prefs/{app}/{email}   — replace the document
 //   PATCH /api/internal/user-prefs/{app}/{email}   — shallow-merge into it
+//
+// One key reaches beyond the document: `language` ("en" or "fr"), the
+// language the person chose for the apps and for what we write to them. A
+// PUT or PATCH that sets it also sets it where the emails read theirs:
+// subscriptions.locale (the plan emails) and email_opt_ins.locale (the emails
+// they opted in to), for that address. Best-effort: the prefs are saved
+// whether or not that follows.
 
 use crate::app_log;
 use crate::endpoint_store::EndpointStore;
@@ -39,6 +46,27 @@ fn ok(prefs: serde_json::Value, updated_at: Option<chrono::DateTime<chrono::Utc>
         "prefs": prefs,
         "updated_at": updated_at.map(|t| t.to_rfc3339()),
     }))
+}
+
+/// The communication language a prefs document sets, if it sets a valid one.
+fn chosen_language(prefs: &serde_json::Value) -> Option<&'static str> {
+    match prefs.get("language").and_then(|v| v.as_str()) {
+        Some("en") => Some("en"),
+        Some("fr") => Some("fr"),
+        _ => None,
+    }
+}
+
+/// Make `language` the one the emails to `email` go out in.
+async fn apply_language(client: &crate::infra::db::PgConnection, email: &str, language: &str) {
+    for sql in [
+        "UPDATE subscriptions SET locale = $2 WHERE lower(email) = $1",
+        "UPDATE email_opt_ins SET locale = $2 WHERE lower(email) = $1",
+    ] {
+        if let Err(e) = client.execute(sql, &[&email, &language]).await {
+            app_log!(warn, error = %e, email = %email, "Could not set the email language");
+        }
+    }
 }
 
 fn keys(path: web::Path<(String, String)>) -> (String, String) {
@@ -115,6 +143,9 @@ pub async fn put_user_prefs(
     {
         Ok(row) => {
             app_log!(info, app = %app, email = %email, "User prefs replaced");
+            if let Some(language) = chosen_language(&prefs) {
+                apply_language(&client, &email, language).await;
+            }
             ok(row.get(0), Some(row.get(1)))
         }
         Err(e) => {
@@ -162,11 +193,29 @@ pub async fn patch_user_prefs(
     {
         Ok(row) => {
             app_log!(info, app = %app, email = %email, "User prefs merged");
+            if let Some(language) = chosen_language(&patch) {
+                apply_language(&client, &email, language).await;
+            }
             ok(row.get(0), Some(row.get(1)))
         }
         Err(e) => {
             app_log!(error, error = %e, app = %app, email = %email, "Failed to patch user prefs");
             db_error()
         }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::chosen_language;
+    use serde_json::json;
+
+    #[test]
+    fn only_english_or_french_is_a_communication_language() {
+        assert_eq!(chosen_language(&json!({"language": "fr"})), Some("fr"));
+        assert_eq!(chosen_language(&json!({"language": "en", "downloads": {}})), Some("en"));
+        assert_eq!(chosen_language(&json!({"language": "de"})), None);
+        assert_eq!(chosen_language(&json!({"language": 1})), None);
+        assert_eq!(chosen_language(&json!({"downloads": {}})), None);
     }
 }
