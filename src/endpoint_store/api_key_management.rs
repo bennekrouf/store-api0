@@ -276,25 +276,44 @@ pub async fn validate_api_key(
 /// they hold an active consumer key for, which the OAuth consent flow or they
 /// themselves issued. Membership is not enough: an owner can add anyone api0
 /// already knows without asking them (tenant_members::add_or_invite).
+/// The roles whose keys may name someone else in X-User-Email.
+const ACT_FOR_ROLES: &[&str] = &["owner", "admin"];
+
 pub async fn tenant_may_act_for(
     store: &EndpointStore,
     tenant_id: &str,
+    key_owner: &str,
     email: &str,
 ) -> Result<bool, StoreError> {
     let client = store.get_admin_conn().await?;
+    // Two conditions. The key is an owner's or admin's: any member can make a
+    // key for their workspace, and with it would otherwise sign in downstream
+    // as any colleague, with that colleague's stored credential. And the person
+    // named agreed to this tenant.
     let row = client
         .query_one(
             "SELECT EXISTS (
-                 SELECT 1 FROM user_preferences
-                  WHERE LOWER(email) = $1 AND default_tenant_id = $2
-             ) OR EXISTS (
-                 SELECT 1 FROM api_keys
-                  WHERE LOWER(email) = $1
-                    AND provider_tenant_id = $2
-                    AND is_active = true
-                    AND (expires_at IS NULL OR expires_at > NOW())
+                 SELECT 1 FROM tenant_users
+                  WHERE tenant_id = $2 AND LOWER(email) = $3
+                    AND role = ANY($4)
+             ) AND (
+                 EXISTS (
+                     SELECT 1 FROM user_preferences
+                      WHERE LOWER(email) = $1 AND default_tenant_id = $2
+                 ) OR EXISTS (
+                     SELECT 1 FROM api_keys
+                      WHERE LOWER(email) = $1
+                        AND provider_tenant_id = $2
+                        AND is_active = true
+                        AND (expires_at IS NULL OR expires_at > NOW())
+                 )
              )",
-            &[&email.trim().to_lowercase(), &tenant_id],
+            &[
+                &email.trim().to_lowercase(),
+                &tenant_id,
+                &key_owner.trim().to_lowercase(),
+                &ACT_FOR_ROLES,
+            ],
         )
         .await
         .to_store_error()?;

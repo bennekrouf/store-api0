@@ -16,7 +16,7 @@ use crate::endpoint_store::messaging_channels::{
     RegisterChannel,
 };
 use crate::endpoint_store::channel_brand::{get_channel_brand, set_channel_brand, AppBrand};
-use crate::endpoint_store::tenant_management::get_default_tenant;
+use crate::endpoint_store::tenant_management::{get_default_tenant, is_no_workspace};
 use crate::endpoint_store::{EndpointStore, StoreError};
 use crate::middleware::internal_secret::require_internal_secret;
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
@@ -28,6 +28,9 @@ fn fail(e: StoreError) -> HttpResponse {
         StoreError::InvalidInput(msg) => {
             HttpResponse::BadRequest().json(serde_json::json!({"success": false, "error": msg}))
         }
+        // No workspace yet is a state, not a failure: nothing to act on.
+        other if is_no_workspace(&other) => HttpResponse::NotFound()
+            .json(serde_json::json!({"success": false, "error": other.to_string()})),
         other => {
             app_log!(error, error = %other, "Messaging channel operation failed");
             HttpResponse::InternalServerError()
@@ -194,6 +197,12 @@ pub async fn list_channels_handler(
     }
     let tenant = match get_default_tenant(&store, &query.email).await {
         Ok(t) => t,
+        // Before the setup step the dashboard reads this on a first visit:
+        // an account with no workspace has no channels.
+        Err(e) if is_no_workspace(&e) => {
+            return HttpResponse::Ok()
+                .json(serde_json::json!({"success": true, "channels": [], "no_workspace": true}));
+        }
         Err(e) => return fail(e),
     };
     match list_channels(&store, &tenant.id).await {

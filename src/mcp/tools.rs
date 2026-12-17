@@ -113,7 +113,7 @@ pub async fn delete_mcp_tool_handler(
 // Same registry, reached as "my tools". The email is trusted because only the
 // gateway can reach the store, and it binds the email to the verified caller.
 
-use crate::endpoint_store::tenant_management::get_default_tenant;
+use crate::endpoint_store::tenant_management::{get_default_tenant, is_no_workspace};
 
 #[derive(Deserialize)]
 pub struct EmailQuery {
@@ -125,6 +125,10 @@ async fn caller_tenant(
     email: &str,
 ) -> Result<crate::endpoint_store::models::Tenant, HttpResponse> {
     get_default_tenant(store, email).await.map_err(|e| {
+        if is_no_workspace(&e) {
+            return HttpResponse::NotFound()
+                .json(serde_json::json!({"success":false,"error":"No workspace yet","no_workspace":true}));
+        }
         app_log!(error, email = %email, error = %e, "mcp-tools: tenant lookup failed");
         HttpResponse::InternalServerError()
             .json(serde_json::json!({"success":false,"error":"Tenant not found"}))
@@ -140,9 +144,17 @@ pub async fn list_my_mcp_tools_handler(
         return deny;
     }
 
-    let tenant = match caller_tenant(&store, &query.email).await {
+    let tenant = match get_default_tenant(&store, &query.email).await {
         Ok(t) => t,
-        Err(resp) => return resp,
+        // A first visit, before the setup step: no workspace has no tools.
+        Err(e) if is_no_workspace(&e) => {
+            return HttpResponse::Ok()
+                .json(serde_json::json!({"success": true, "tools": [], "no_workspace": true}));
+        }
+        Err(_) => match caller_tenant(&store, &query.email).await {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        },
     };
 
     match store.list_mcp_tools(&tenant.id, Some(&query.email)).await {

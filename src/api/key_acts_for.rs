@@ -1,6 +1,6 @@
 // src/api/key_acts_for.rs
 //
-// GET /api/internal/key/acts-for?tenant_id=…&email=…  → { success, allowed }
+// GET /api/internal/key/acts-for?tenant_id=…&email=…&key_owner=…  → { success, allowed }
 //
 // Asked by the gateway when a request carries X-User-Email naming someone
 // other than the key's owner: may a key of this tenant act for that person?
@@ -22,6 +22,10 @@ use std::sync::Arc;
 pub struct ActsForQuery {
     pub tenant_id: String,
     pub email: String,
+    /// The email of the key's owner. Only an owner's or admin's key may act
+    /// for someone else: any member can make a key for their workspace.
+    #[serde(default)]
+    pub key_owner: String,
 }
 
 pub async fn acts_for_handler(
@@ -32,13 +36,13 @@ pub async fn acts_for_handler(
     if let Some(deny) = require_internal_secret(&req) {
         return deny;
     }
-    if query.tenant_id.trim().is_empty() || !query.email.contains('@') {
+    if query.tenant_id.trim().is_empty() || !query.email.contains('@') || !query.key_owner.contains('@') {
         return HttpResponse::BadRequest().json(serde_json::json!({
             "success": false,
-            "message": "Give a tenant_id and an email address"
+            "message": "Give a tenant_id, an email address and the key's owner"
         }));
     }
-    match tenant_may_act_for(&store, &query.tenant_id, &query.email).await {
+    match tenant_may_act_for(&store, &query.tenant_id, &query.key_owner, &query.email).await {
         Ok(allowed) => {
             if !allowed {
                 app_log!(warn, tenant_id = %query.tenant_id, "A key named someone it may not act for");
