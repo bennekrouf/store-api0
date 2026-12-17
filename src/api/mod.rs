@@ -19,6 +19,7 @@ pub mod usage_log;
 pub mod usage_get_logs;
 pub mod domains;
 pub mod tenant_usage;
+pub mod tenant_llm_usage;
 pub mod tenant_name;
 pub mod providers;
 pub mod key_consumer_self_service;

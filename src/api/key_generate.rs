@@ -1,16 +1,44 @@
 use crate::email::{send_async, EmailKind};
-use crate::endpoint_store::api_key_management::generate_api_key_with_provider;
-use crate::endpoint_store::EndpointStore;
-use crate::endpoint_store::GenerateKeyRequest;
+use crate::endpoint_store::api_key_management::{generate_api_key_with_options, KeyOptions};
+use crate::endpoint_store::{EndpointStore, StoreError};
+use serde::Deserialize;
 
 use crate::app_log;
-use actix_web::{web, HttpResponse, Responder};
+use crate::middleware::internal_secret::require_internal_secret;
+use actix_web::{web, HttpRequest, HttpResponse, Responder};
 use std::sync::Arc;
+/// `api0_types::keys::GenerateKeyRequest`, plus what the gateway's OAuth token
+/// endpoint asks for. Local, because that type lives in the pinned api0-types
+/// crate. Without the two extra fields a key is minted as it always was.
+#[derive(Deserialize)]
+pub struct GenerateKeyBody {
+    pub email: String,
+    pub key_name: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub provider_tenant_id: Option<String>,
+    /// An explicit lifetime, in seconds. The OAuth token endpoint sends one
+    /// hour; the dashboard sends nothing and keeps the defaults.
+    #[serde(default)]
+    pub expires_in_secs: Option<i64>,
+    /// Start an OAuth token chain that a refresh token can rotate.
+    #[serde(default)]
+    pub oauth_chain: bool,
+}
+
 // Handler for generating a new API key
+/// POST /api/user/keys and /api/key/generate. Mints a key for whichever email
+/// the body names, so only the gateway may call it: it verifies the person
+/// (dashboard sign-in, or an OAuth code) and binds the email first.
 pub async fn generate_api_key(
+    req: HttpRequest,
     store: web::Data<Arc<EndpointStore>>,
-    request: web::Json<GenerateKeyRequest>,
+    request: web::Json<GenerateKeyBody>,
 ) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
     let email = &request.email;
     let key_name = &request.key_name;
     let provider_tenant_id = request.provider_tenant_id.as_deref();
@@ -48,8 +76,14 @@ pub async fn generate_api_key(
         }
     }
 
-    match generate_api_key_with_provider(&store, email, key_name, explicit_tenant_id, provider_tenant_id).await {
-        Ok((key, key_prefix, _)) => {
+    let options = KeyOptions {
+        expires_in_secs: request.expires_in_secs,
+        oauth_chain: request.oauth_chain,
+    };
+    match generate_api_key_with_options(&store, email, key_name, explicit_tenant_id, provider_tenant_id, options).await {
+        Ok(minted) => {
+            let key = minted.key;
+            let key_prefix = minted.key_prefix;
             app_log!(info, email = %email, key_prefix = %key_prefix, "Successfully generated API key");
 
             send_async(store.as_ref().clone(), email.clone(), EmailKind::KeyCreated {
@@ -92,7 +126,12 @@ pub async fn generate_api_key(
                 "message": "API key generated successfully",
                 "key": key,
                 "keyPrefix": key_prefix,
+                "keyId": minted.key_id,
+                "expiresAt": minted.expires_at.map(|t| t.to_rfc3339()),
             }))
+        }
+        Err(StoreError::InvalidInput(msg)) => {
+            HttpResponse::BadRequest().json(serde_json::json!({ "success": false, "message": msg }))
         }
         Err(e) => {
             app_log!(error,

@@ -54,6 +54,8 @@ pub async fn get_mcp_instructions_context(
     tenant_id: &str,
 ) -> Result<McpInstructionsContext, StoreError> {
     let client = store.get_conn(Some(tenant_id)).await?;
+    // What a workspace admin switched off is not described to the model.
+    let switches = crate::endpoint_store::kill_switch::load(store, tenant_id).await?;
 
     // One query for every endpoint and how many of its parameters are required,
     // rather than one parameters query per endpoint as `list_mcp_tools` does:
@@ -82,7 +84,7 @@ pub async fn get_mcp_instructions_context(
         // Same naming as `list_mcp_tools`, so the names here are the ones the
         // model sees in tools/list.
         let tool_name = slugify(format!("{} {}", group_name, endpoint_text));
-        if tool_name.is_empty() {
+        if tool_name.is_empty() || switches.disabled(&tool_name).is_some() {
             continue;
         }
 
@@ -132,6 +134,9 @@ pub async fn get_mcp_instructions_context(
         .into_iter()
         .filter_map(|row| {
             let name: String = row.get(0);
+            if switches.disabled(&name).is_some() {
+                return None;
+            }
             if groups.iter().any(|g| g.tools.iter().any(|t| t.name == name)) {
                 return None;
             }

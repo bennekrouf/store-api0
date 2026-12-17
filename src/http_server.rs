@@ -137,6 +137,9 @@ pub async fn start_http_server(
                     .app_data(web::Data::new(firebase_project_id_clone.clone()))
                     .service(
                         web::scope("/api")
+                            // The internal secret on every route but the few
+                            // named in middleware/internal_secret.rs.
+                            .wrap(actix_web::middleware::from_fn(crate::middleware::internal_secret::guard))
                             // API groups endpoints
                             .route("/upload", web::post().to(upload_api_config))
                             .route(
@@ -313,6 +316,11 @@ pub async fn start_http_server(
                             .route("/mcp-tools/{tenant_id}/{tool_name}", web::get().to(get_mcp_tool_handler))
                             .route("/mcp-tools/{tenant_id}/{tool_name}", web::delete().to(delete_mcp_tool_handler))
                             // Tenant-facing registry (email-keyed; proxied by the gateway)
+                            .route("/user/endpoint-switch", web::get().to(crate::mcp::tools::get_endpoint_switch_handler))
+                            .route("/user/endpoint-switch", web::put().to(crate::mcp::tools::set_endpoint_switch_handler))
+                            // A workspace's own AI usage (owner/admin only; no model)
+                            .route("/user/tenant/usage", web::get().to(crate::api::tenant_llm_usage::tenant_usage))
+                            .route("/user/tenant/usage/users", web::get().to(crate::api::tenant_llm_usage::tenant_usage_users))
                             .route("/user/mcp-tools", web::get().to(list_my_mcp_tools_handler))
                             .route("/user/mcp-tools/connection", web::put().to(crate::mcp::tools::set_my_tools_connection_handler))
                             .route("/user/mcp-tools/{tool_name}", web::delete().to(delete_my_mcp_tool_handler))
@@ -336,6 +344,8 @@ pub async fn start_http_server(
                             .route("/internal/idp-auth-request/consume", web::post().to(consume_auth_request_handler))
                             // Single use for OAuth authorization codes
                             .route("/internal/oauth-code/redeem", web::post().to(crate::mcp::oauth_codes::redeem_code_handler))
+                            // OAuth refresh: spend a refresh token, rotate its key chain
+                            .route("/internal/oauth-token/rotate", web::post().to(crate::mcp::oauth_codes::rotate_handler))
                             .route("/user/tenant-idp", web::put().to(save_tenant_idp_handler))
                             // Messaging-channel identities: a phone or chat id ↔ an api0 person
                             .route("/user/channel-link-code", web::post().to(create_link_code_handler))
