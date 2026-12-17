@@ -15,6 +15,7 @@
 
 use crate::app_log;
 use crate::endpoint_store::tenant_members::{self as tm, InviteOutcome, MemberError};
+use crate::endpoint_store::tenant_management::is_no_workspace;
 use crate::endpoint_store::EndpointStore;
 use actix_web::{web, HttpRequest, HttpResponse};
 use serde::Deserialize;
@@ -29,6 +30,9 @@ fn respond(result: Result<serde_json::Value, MemberError>) -> HttpResponse {
             .json(serde_json::json!({"success": false, "message": m})),
         Err(MemberError::Conflict(m)) => HttpResponse::Conflict()
             .json(serde_json::json!({"success": false, "message": m})),
+        // A first visit, before the setup step: no workspace is not a failure.
+        Err(MemberError::Store(e)) if is_no_workspace(&e) => HttpResponse::NotFound()
+            .json(serde_json::json!({"success": false, "message": "No workspace yet"})),
         Err(MemberError::Store(e)) => {
             app_log!(error, error = %e, "Tenant membership request failed");
             HttpResponse::InternalServerError()
@@ -56,14 +60,17 @@ pub async fn list_members(
     store: web::Data<Arc<EndpointStore>>,
     q: web::Query<CallerQuery>,
 ) -> HttpResponse {
-    respond(
-        tm::list_members(&store, &q.email.to_lowercase())
-            .await
-            .map(|mut v| {
-                v["success"] = serde_json::Value::Bool(true);
-                v
-            }),
-    )
+    match tm::list_members(&store, &q.email.to_lowercase()).await {
+        Ok(mut v) => {
+            v["success"] = serde_json::Value::Bool(true);
+            HttpResponse::Ok().json(v)
+        }
+        // The dashboard reads this on a first visit: nobody to list yet.
+        Err(MemberError::Store(e)) if is_no_workspace(&e) => HttpResponse::Ok().json(
+            serde_json::json!({"success": true, "no_workspace": true, "members": [], "invites": []}),
+        ),
+        Err(e) => respond(Err(e)),
+    }
 }
 
 #[derive(Deserialize)]
