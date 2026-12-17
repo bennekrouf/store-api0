@@ -306,6 +306,38 @@ ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS forward_identity BOOLEAN DEFAULT 
 ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS response_fields TEXT[] DEFAULT NULL;
 ALTER TABLE mcp_tools ADD COLUMN IF NOT EXISTS response_fields TEXT[] DEFAULT NULL;
 
+-- ── Emergency kill switch ─────────────────────────────────────────────────────
+-- A workspace admin can switch off one endpoint, a whole group, or every
+-- endpoint of the workspace, and switch them back on. Tools are derived from
+-- endpoints, so the flags live on the endpoint, the group and the workspace, and
+-- the store enforces them wherever a tool is listed or looked up
+-- (endpoint_store::kill_switch). NULL disabled_at = enabled.
+--
+-- The three levels are independent: "disable all" never rewrites the endpoint
+-- or group flags, so switching all back on restores exactly what was off before.
+ALTER TABLE endpoints  ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ DEFAULT NULL;
+ALTER TABLE endpoints  ADD COLUMN IF NOT EXISTS disabled_by VARCHAR     DEFAULT NULL;
+ALTER TABLE api_groups ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ DEFAULT NULL;
+ALTER TABLE api_groups ADD COLUMN IF NOT EXISTS disabled_by VARCHAR     DEFAULT NULL;
+ALTER TABLE tenants    ADD COLUMN IF NOT EXISTS endpoints_disabled_at TIMESTAMPTZ DEFAULT NULL;
+ALTER TABLE tenants    ADD COLUMN IF NOT EXISTS endpoints_disabled_by VARCHAR     DEFAULT NULL;
+
+-- One row per change: who, what, when. Append-only.
+CREATE TABLE IF NOT EXISTS endpoint_switch_audit (
+    id          BIGSERIAL    PRIMARY KEY,
+    tenant_id   VARCHAR      NOT NULL,
+    actor_email VARCHAR      NOT NULL,
+    -- 'disable' | 'enable'
+    action      VARCHAR      NOT NULL,
+    -- 'endpoint' | 'group' | 'all'
+    scope       VARCHAR      NOT NULL,
+    target_id   VARCHAR      DEFAULT NULL,
+    target_name VARCHAR      DEFAULT NULL,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_endpoint_switch_audit_tenant
+    ON endpoint_switch_audit(tenant_id, created_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_mcp_tools_lookup
     ON mcp_tools(tenant_id, tool_name, is_active);
 CREATE INDEX IF NOT EXISTS idx_mcp_tools_tenant
@@ -749,6 +781,22 @@ CREATE TABLE IF NOT EXISTS oauth_code_redemptions (
 
 CREATE INDEX IF NOT EXISTS idx_oauth_code_redemptions_redeemed
     ON oauth_code_redemptions(redeemed_at);
+
+-- Refresh tokens are spent through the same table. They live far longer than a
+-- code, so their row carries its own `expires_at` (the token's): the sweep keeps
+-- it until then, which is how long a replay must keep being recognised. A code's
+-- row has none and goes after fifteen minutes, as before.
+ALTER TABLE oauth_code_redemptions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+
+-- ── OAuth token chains ───────────────────────────────────────────────────────
+-- An access token issued at /oauth/token is a short-lived API key. Each refresh
+-- revokes it and mints the next, so one connection is a chain of keys sharing
+-- `oauth_family`: the id of the chain's first key. A refresh token presented a
+-- second time means someone else holds a copy, and every key of the chain is
+-- revoked. NULL for keys made any other way (the dashboard, the CLI).
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS oauth_family VARCHAR;
+CREATE INDEX IF NOT EXISTS idx_api_keys_oauth_family
+    ON api_keys(oauth_family) WHERE oauth_family IS NOT NULL;
 
 
 -- ── Consumer memberships ─────────────────────────────────────────────────────

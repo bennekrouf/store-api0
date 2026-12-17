@@ -21,7 +21,7 @@
 //   DELETE /user/mcp-tools/{tool_name}?email=... — soft-delete one
 
 use crate::app_log;
-use crate::endpoint_store::EndpointStore;
+use crate::endpoint_store::{EndpointStore, StoreError};
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -75,6 +75,11 @@ pub async fn get_mcp_tool_handler(
         Ok(Some(tool)) => HttpResponse::Ok().json(tool),
         Ok(None) => HttpResponse::NotFound()
             .json(serde_json::json!({"success":false,"error":"Tool not found"})),
+        // Switched off by a workspace admin: 423 Locked, with who and when, so
+        // the gateway can say so instead of "unknown tool" or a 500.
+        Err(StoreError::ToolDisabled(body)) => HttpResponse::build(actix_web::http::StatusCode::LOCKED)
+            .content_type("application/json")
+            .body(body),
         Err(e) => {
             app_log!(error, error = %e, "Failed to get MCP tool");
             HttpResponse::InternalServerError()
@@ -237,6 +242,80 @@ pub async fn delete_my_mcp_tool_handler(
             app_log!(error, error = %e, "Failed to delete the caller's MCP tool");
             HttpResponse::InternalServerError()
                 .json(serde_json::json!({"success":false,"error":e.to_string()}))
+        }
+    }
+}
+
+// ── Emergency kill switch: /api/user/endpoint-switch ─────────────────────────
+//
+//   GET /user/endpoint-switch?email=   every group and endpoint with its flag,
+//                                      the workspace flag, the recent changes
+//   PUT /user/endpoint-switch          { email, scope: all|group|endpoint,
+//                                        id?, disabled }  — owner/admin only
+//
+// The enforcement itself is in endpoint_store::kill_switch.
+
+use crate::endpoint_store::kill_switch::{self, SwitchError};
+
+pub async fn get_endpoint_switch_handler(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+    query: web::Query<EmailQuery>,
+) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
+    match kill_switch::status(&store, &query.email).await {
+        Ok(body) => HttpResponse::Ok().json(body),
+        Err(StoreError::NotFound(m)) => {
+            HttpResponse::Forbidden().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(e) if crate::endpoint_store::tenant_management::is_no_workspace(&e) => HttpResponse::Ok()
+            .json(serde_json::json!({"success":true,"no_workspace":true,"can_change":false,
+                                     "all_disabled":null,"groups":[],"audit":[]})),
+        Err(e) => {
+            app_log!(error, error = %e, "Failed to read the endpoint switch");
+            HttpResponse::InternalServerError()
+                .json(serde_json::json!({"success":false,"message":"Could not read the endpoint switch"}))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SetEndpointSwitchRequest {
+    pub email: String,
+    pub scope: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    pub disabled: bool,
+}
+
+pub async fn set_endpoint_switch_handler(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+    body: web::Json<SetEndpointSwitchRequest>,
+) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
+    match kill_switch::set(&store, &body.email, &body.scope, body.id.as_deref(), body.disabled).await {
+        Ok(v) => HttpResponse::Ok().json(v),
+        Err(SwitchError::Forbidden(m)) => {
+            HttpResponse::Forbidden().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::Invalid(m)) => {
+            HttpResponse::BadRequest().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::NotFound(m)) => {
+            HttpResponse::NotFound().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::Store(StoreError::NotFound(m))) => {
+            HttpResponse::Forbidden().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::Store(e)) => {
+            app_log!(error, error = %e, "Failed to change the endpoint switch");
+            HttpResponse::InternalServerError()
+                .json(serde_json::json!({"success":false,"message":"Could not change the endpoint switch"}))
         }
     }
 }

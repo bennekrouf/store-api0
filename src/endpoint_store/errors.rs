@@ -8,6 +8,10 @@ pub enum StoreError {
     NotFound(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+    /// The tool is switched off by a workspace admin (kill_switch). Carries the
+    /// refusal body the store answers with.
+    #[error("Tool disabled: {0}")]
+    ToolDisabled(String),
 }
 
 impl From<tokio_postgres::Error> for StoreError {

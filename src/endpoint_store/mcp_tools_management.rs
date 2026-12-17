@@ -340,6 +340,11 @@ pub async fn list_mcp_tools(
         });
     }
 
+    // The kill switch: a tool a workspace admin switched off is not listed, on any
+    // channel. Read on every call, so a change applies to the next request.
+    let switches = crate::endpoint_store::kill_switch::load(store, tenant_id).await?;
+    all_tools.retain(|t| switches.disabled(&t.tool_name).is_none());
+
     Ok(all_tools)
 }
 
@@ -352,6 +357,14 @@ pub async fn get_mcp_tool(
     user_email: Option<&str>,
 ) -> Result<Option<McpTool>, StoreError> {
     let _ = user_email;
+
+    // The kill switch comes first: a tool that is off is refused with a reason,
+    // never reported missing, and never reaches its backend.
+    let switches = crate::endpoint_store::kill_switch::load(store, tenant_id).await?;
+    if let Some(d) = switches.disabled(tool_name) {
+        return Err(StoreError::ToolDisabled(d.to_json().to_string()));
+    }
+
     let client = store.get_conn(Some(tenant_id)).await?;
 
     // 1. Check explicit tools

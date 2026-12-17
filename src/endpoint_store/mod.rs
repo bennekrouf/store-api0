@@ -9,6 +9,7 @@ pub mod channel_brand;
 pub mod user_credentials;
 pub mod api_key_management;
 pub mod mcp_tools_management;
+pub mod kill_switch;
 pub mod mcp_instructions;
 mod authorized_domains;
 mod cleanup;
