@@ -177,6 +177,18 @@ pub async fn upload_api_config(
         }
     };
 
+    // Pick the format. The extension decides, except that a ".json" file whose
+    // content is not JSON is read as YAML: people save YAML specs under a .json
+    // name, and JSON itself is valid YAML, so nothing is lost by falling back.
+    let lower_name = upload_data.file_name.to_lowercase();
+    let mut is_yaml = lower_name.ends_with(".yaml") || lower_name.ends_with(".yml");
+    let is_json_ext = lower_name.ends_with(".json");
+    if is_json_ext && serde_json::from_str::<serde_json::Value>(&file_content).is_err() {
+        app_log!(info, "File named .json does not hold JSON, reading it as YAML");
+        is_yaml = true;
+    }
+    let is_json = is_json_ext && !is_yaml;
+
     // Format the content if it's YAML and formatter is available.
     // Skip AI formatting when the content is already in api0 format, because the
     // AI model has a limited output-token budget and will truncate large specs,
@@ -185,8 +197,7 @@ pub async fn upload_api_config(
 
     let processed_content =
         if !already_in_api0_format
-            && (upload_data.file_name.ends_with(".yaml")
-                || upload_data.file_name.ends_with(".yml"))
+            && is_yaml
         {
             match formatter
                 .format_yaml(
@@ -226,13 +237,11 @@ pub async fn upload_api_config(
                     file_content
                 }
             }
-        } else if upload_data.file_name.ends_with(".yaml")
-            || upload_data.file_name.ends_with(".yml")
-        {
+        } else if is_yaml {
             // Already in api0 format — use as-is, no AI reformatting needed
             app_log!(info, "YAML already in api0 format (api_groups:), skipping AI formatter");
             file_content
-        } else if upload_data.file_name.ends_with(".json") {
+        } else if is_json {
             // Pretty print JSON if possible
             match serde_json::from_str::<serde_json::Value>(&file_content) {
                 Ok(json_value) => serde_json::to_string_pretty(&json_value).unwrap_or(file_content),
@@ -244,7 +253,7 @@ pub async fn upload_api_config(
 
     // Parse the content based on file extension
     let api_storage =
-        if upload_data.file_name.ends_with(".yaml") || upload_data.file_name.ends_with(".yml") {
+        if is_yaml {
             match serde_yaml::from_str::<ApiStorage>(&processed_content) {
                 Ok(storage) => storage,
                 Err(e) => {
@@ -263,7 +272,7 @@ pub async fn upload_api_config(
                     });
                 }
             }
-        } else if upload_data.file_name.ends_with(".json") {
+        } else if is_json {
             match serde_json::from_str::<ApiStorage>(&processed_content) {
                 Ok(storage) => storage,
                 Err(e) => {
