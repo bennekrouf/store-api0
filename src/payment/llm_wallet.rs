@@ -123,6 +123,8 @@ struct Payer {
     plan_name: String,
     active: bool,
     credits_left: i64,
+    /// False for a licence granted by hand: its credits never renew.
+    refills: bool,
 }
 
 enum Refusal {
@@ -143,6 +145,7 @@ async fn payer_of(store: &EndpointStore, bearer: &str) -> Result<Payer, Refusal>
             plan_name: l.plan_name,
             active: l.active,
             credits_left: l.credits_left,
+            refills: l.refills,
         }),
         None => Err(Refusal::Unknown),
     }
@@ -291,6 +294,8 @@ pub async fn authorize_handler(
         "plan": who.active,
         "plan_name": who.plan_name,
         "balance": if who.active { who.credits_left } else { 0 },
+        // So a refusal only promises a renewal to a licence that has one.
+        "refills": who.refills,
         // What the app may list: the regions, never the models behind them.
         "models": live.iter().map(|(r, _)| r.id).collect::<Vec<_>>(),
         // So a call naming one is told why it is refused.

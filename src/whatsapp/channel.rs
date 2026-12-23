@@ -14,7 +14,7 @@
 use crate::app_log;
 use crate::endpoint_store::downstream_auth_management::{seal_for, unseal_or_plain};
 use crate::endpoint_store::EndpointStore;
-use crate::endpoint_store::tenant_management::get_default_tenant;
+use crate::endpoint_store::tenant_management::{get_default_tenant, is_no_workspace};
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -168,6 +168,9 @@ pub async fn get_channel(
     let email = path.into_inner();
     let tenant = match get_default_tenant(&store, &email).await {
         Ok(t) => t,
+        // The dashboard reads this before the setup step: no workspace, so no channel.
+        Err(e) if is_no_workspace(&e) => return HttpResponse::Ok()
+            .json(serde_json::json!({"success": true, "no_workspace": true, "channel": null})),
         Err(_) => return HttpResponse::InternalServerError()
             .json(serde_json::json!({"success": false, "error": "Tenant error"})),
     };

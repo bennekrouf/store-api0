@@ -258,6 +258,8 @@ pub async fn start_http_server(
                             .route("/admin/licences/plan", web::post().to(crate::admin::user_admin::change_licence_plan))
                             .route("/admin/licences/grant", web::post().to(crate::admin::user_admin::grant_licence))
                             .route("/admin/licences/topup", web::post().to(crate::admin::user_admin::top_up_licence))
+                            .route("/admin/licences/reveal", web::post().to(crate::admin::user_admin::reveal_licence))
+                            .route("/admin/licences/remove", web::post().to(crate::admin::user_admin::remove_licence))
                             .route("/admin/users/delete", web::post().to(crate::admin::user_admin::delete_user))
                             // Super admin: every AI call, its model and tokens, paged
                             .route("/admin/llm-calls", web::get().to(crate::admin::llm_calls::list_llm_calls))

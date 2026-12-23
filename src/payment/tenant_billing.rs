@@ -29,7 +29,7 @@
 // does. The read before the call is what refuses one that cannot be paid.
 
 use crate::app_log;
-use crate::endpoint_store::tenant_management::get_default_tenant;
+use crate::endpoint_store::tenant_management::{get_default_tenant, is_no_workspace};
 use crate::endpoint_store::EndpointStore;
 use crate::middleware::internal_secret::require_internal_secret;
 use crate::middleware::service_key::Caller;
@@ -451,6 +451,15 @@ pub async fn get_my_billing_mode_handler(
     }
     let tenant = match get_default_tenant(&store, &query.email).await {
         Ok(t) => t,
+        // A new account reads this before the setup step: a state, not a failure.
+        Err(e) if is_no_workspace(&e) => {
+            return HttpResponse::Ok().json(serde_json::json!({
+                "success": true,
+                "no_workspace": true,
+                "balance": 0,
+                "can_edit": false,
+            }))
+        }
         Err(e) => return failed("find the tenant", e.to_string()),
     };
     let mode = match billing_mode(&store, &tenant.id).await {
