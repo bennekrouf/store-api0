@@ -13,7 +13,11 @@
 // tenant_overview.rs. Neither needs an api0 account, so has_account says
 // whether they also have one.
 //
-//   GET /api/admin/users?q=&licence=&account=&sort=&page=&page_size=
+//   GET /api/admin/users?product=&q=&licence=&account=&sort=&page=&page_size=
+//       product    mayorana | tafseel | api0, one tab each in the dashboard; a
+//                  person on several is in each. api0 is every api0 account,
+//                  whether or not they are otherwise listed here. Without it,
+//                  everyone described above
 //       q          matches the email
 //       licence    live (any plan that gives access now) | paid | free | none
 //       account    with | without an api0 account
@@ -46,9 +50,34 @@ const MAX_EXPORT_ROWS: i64 = 10_000;
 /// store starts its next month on the next read.
 const LIVE: &str = "s.licence IS NOT NULL AND s.status IN ('active', 'trialing') AND (s.period_end > NOW() OR s.is_free)";
 
+/// Everyone the platform knows, one row per person: api0 accounts, licence
+/// holders without one, and people only ever signed in on a site. What `up`
+/// stands for in the clauses below; the strip counts over it too (platform_stats.rs).
+pub(super) const PEOPLE: &str = "\
+             SELECT email, default_tenant_id, created_at, TRUE AS has_account FROM user_preferences
+             UNION ALL
+             SELECT s.email, NULL, min(s.created_at), FALSE
+               FROM subscriptions s
+              WHERE s.licence IS NOT NULL
+                AND s.origin IS DISTINCT FROM 'api0'
+                AND NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = s.email)
+              GROUP BY s.email
+             UNION ALL
+             -- Signed in on a site with neither an api0 account nor a licence.
+             SELECT p.email, NULL, p.created_at, FALSE
+               FROM (SELECT email, min(created_at) AS created_at FROM (
+                         SELECT lower(email) AS email, created_at FROM person_sources
+                         UNION ALL
+                         SELECT lower(email), updated_at FROM app_user_prefs
+                     ) e GROUP BY email) p
+              WHERE NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = p.email)
+                AND NOT EXISTS (SELECT 1 FROM subscriptions s
+                                 WHERE s.email = p.email AND s.licence IS NOT NULL
+                                   AND s.origin IS DISTINCT FROM 'api0')";
+
 /// Whether the person is a mayorana customer: a licence that is not only an
 /// api0 workspace member's wallet.
-pub(super) const MAYORANA: &str = "EXISTS (SELECT 1 FROM subscriptions s WHERE s.email = lower(up.email) \
+const MAYORANA: &str = "EXISTS (SELECT 1 FROM subscriptions s WHERE s.email = lower(up.email) \
                          AND s.licence IS NOT NULL AND s.origin IS DISTINCT FROM 'api0')";
 
 /// Whether the person signed in on a Mayorana site or app (mayorana.ch,
@@ -57,8 +86,19 @@ pub(super) const MAYORANA: &str = "EXISTS (SELECT 1 FROM subscriptions s WHERE s
 const SITE_PERSON: &str = "(EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(ps.seen, '{}'::jsonb)) k WHERE k <> 'api0') \
                            OR EXISTS (SELECT 1 FROM app_user_prefs a WHERE lower(a.email) = lower(up.email)))";
 
+/// Whether the person signed in on Tafseel: its site, or an app of its own
+/// reporting under a name that starts the same way.
+const TAFSEEL: &str = "EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(ps.seen, '{}'::jsonb)) k WHERE k LIKE 'tafseel%')";
+
+/// Whether the person signed in on a Mayorana site or app other than Tafseel.
+/// Tafseel shares mayorana.ch's Firebase project, so kept preferences alone
+/// can't tell the two apart: they count here only for someone never seen on Tafseel.
+const MAYORANA_SITE: &str = "EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(ps.seen, '{}'::jsonb)) k \
+                              WHERE k <> 'api0' AND k NOT LIKE 'tafseel%')";
+
 #[derive(Debug, Deserialize)]
 pub struct DirectoryQuery {
+    pub product: Option<String>,
     pub q: Option<String>,
     pub licence: Option<String>,
     pub account: Option<String>,
@@ -126,6 +166,18 @@ fn licence_filter(licence: &str) -> Option<String> {
     }
 }
 
+/// The WHERE clause for whose people to list, None for an unknown product. A
+/// whitelist too.
+pub(super) fn product_filter(product: &str) -> Option<String> {
+    match product {
+        "" => Some(format!("({MAYORANA} OR {SITE_PERSON})")),
+        "mayorana" => Some(format!("({MAYORANA} OR {MAYORANA_SITE} OR ({SITE_PERSON} AND NOT {TAFSEEL}))")),
+        "tafseel" => Some(TAFSEEL.into()),
+        "api0" => Some("up.has_account".into()),
+        _ => None,
+    }
+}
+
 /// The WHERE clause for an account filter, None for an unknown one. A whitelist.
 fn account_filter(account: &str) -> Option<&'static str> {
     match account {
@@ -145,6 +197,10 @@ pub async fn list_users(
         return deny;
     }
     let search = query.q.as_deref().map(str::trim).unwrap_or("").to_string();
+    let Some(product_where) = product_filter(query.product.as_deref().map(str::trim).unwrap_or("")) else {
+        return HttpResponse::BadRequest()
+            .json(serde_json::json!({"success": false, "error": "Unknown product"}));
+    };
     let Some(licence_where) = licence_filter(query.licence.as_deref().map(str::trim).unwrap_or("")) else {
         return HttpResponse::BadRequest()
             .json(serde_json::json!({"success": false, "error": "Unknown licence filter"}));
@@ -175,26 +231,7 @@ pub async fn list_users(
     // lower case; accounts may not, hence lower(up.email) on that side.
     let sql = format!(
         "WITH people AS (
-             SELECT email, default_tenant_id, created_at, TRUE AS has_account FROM user_preferences
-             UNION ALL
-             SELECT s.email, NULL, min(s.created_at), FALSE
-               FROM subscriptions s
-              WHERE s.licence IS NOT NULL
-                AND s.origin IS DISTINCT FROM 'api0'
-                AND NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = s.email)
-              GROUP BY s.email
-             UNION ALL
-             -- Signed in on a site with neither an api0 account nor a licence.
-             SELECT p.email, NULL, p.created_at, FALSE
-               FROM (SELECT email, min(created_at) AS created_at FROM (
-                         SELECT lower(email) AS email, created_at FROM person_sources
-                         UNION ALL
-                         SELECT lower(email), updated_at FROM app_user_prefs
-                     ) e GROUP BY email) p
-              WHERE NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = p.email)
-                AND NOT EXISTS (SELECT 1 FROM subscriptions s
-                                 WHERE s.email = p.email AND s.licence IS NOT NULL
-                                   AND s.origin IS DISTINCT FROM 'api0')
+             {PEOPLE}
          )
          SELECT
              count(*) OVER () AS total,
@@ -245,7 +282,7 @@ pub async fn list_users(
              , COALESCE(ps.products, '{{}}'::jsonb) AS products
          FROM people up
          LEFT JOIN person_sources ps ON ps.email = lower(up.email)
-         WHERE ({MAYORANA} OR {SITE_PERSON})
+         WHERE {product_where}
            AND ($1 = '' OR up.email ILIKE '%' || $1 || '%')
            AND {licence_where}
            AND {account_where}
@@ -373,6 +410,15 @@ mod tests {
     }
 
     #[test]
+    fn product_filter_is_a_whitelist() {
+        assert_eq!(product_filter("api0").as_deref(), Some("up.has_account"));
+        assert_eq!(product_filter("tafseel").as_deref(), Some(TAFSEEL));
+        assert!(product_filter("mayorana").unwrap().contains("k NOT LIKE 'tafseel%'"));
+        assert!(product_filter("").unwrap().contains(SITE_PERSON));
+        assert!(product_filter("x' OR 1=1 --").is_none());
+    }
+
+    #[test]
     fn a_site_sign_in_lists_someone_without_a_licence() {
         assert!(SITE_PERSON.contains("k <> 'api0'"), "an api0 dashboard sign-in alone is not a site's");
         assert!(SITE_PERSON.contains("app_user_prefs"));
@@ -382,5 +428,55 @@ mod tests {
     fn an_api0_wallet_alone_is_not_mayorana() {
         assert!(MAYORANA.contains("origin IS DISTINCT FROM 'api0'"));
         assert!(licence_filter("free").unwrap().contains("origin IS DISTINCT FROM 'api0'"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn each_product_lists_its_own_people() {
+        use actix_web::{body::to_bytes, test::TestRequest};
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        std::env::set_var("API0_INTERNAL_SECRET", "test-secret");
+        let store = Arc::new(EndpointStore::new(&url).await.expect("store"));
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let c = store.get_admin_conn().await.unwrap();
+        // Who signed in where; `account` has only an api0 account.
+        for (who, seen) in [
+            ("tafseel", r#"{"tafseel.ch": "2026-01-01"}"#),
+            ("mayorana", r#"{"mayorana.ch": "2026-01-01"}"#),
+            ("both", r#"{"tafseel.ch": "2026-01-01", "mayorana.ch": "2026-01-01"}"#),
+            ("api0", r#"{"api0": "2026-01-01"}"#),
+        ] {
+            let seen: serde_json::Value = serde_json::from_str(seen).unwrap();
+            c.execute("INSERT INTO person_sources (email, seen) VALUES ($1, $2)", &[&format!("{who}-{run}@example.com"), &seen])
+                .await
+                .unwrap();
+        }
+        // Both sites keep preferences under the same Firebase project.
+        for who in ["tafseel", "prefs"] {
+            c.execute("INSERT INTO app_user_prefs (app, email) VALUES ('site', $1)", &[&format!("{who}-{run}@example.com")])
+                .await
+                .unwrap();
+        }
+        for who in ["api0", "account"] {
+            c.execute("INSERT INTO user_preferences (email, hidden_defaults) VALUES ($1, '')", &[&format!("{who}-{run}@example.com")])
+                .await
+                .unwrap();
+        }
+        for (product, expected) in [
+            ("tafseel", vec!["both", "tafseel"]),
+            ("mayorana", vec!["both", "mayorana", "prefs"]),
+            ("api0", vec!["account", "api0"]),
+            ("", vec!["both", "mayorana", "prefs", "tafseel"]),
+        ] {
+            let req = TestRequest::default().insert_header(("X-Internal-Secret", "test-secret")).to_http_request();
+            let query = web::Query::from_query(&format!("product={product}&q={run}")).unwrap();
+            let res = list_users(req.clone(), web::Data::new(store.clone()), query).await.respond_to(&req);
+            assert_eq!(res.status(), 200, "{product}");
+            let body = to_bytes(res.map_into_boxed_body().into_body()).await.ok().unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let listed: Vec<&str> =
+                body["users"].as_array().unwrap().iter().map(|u| u["email"].as_str().unwrap().split('-').next().unwrap()).collect();
+            assert_eq!(listed, expected, "{product}");
+        }
     }
 }

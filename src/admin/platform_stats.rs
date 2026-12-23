@@ -5,10 +5,12 @@
 // the LLM tab. Counted in SQL; nothing but the numbers leaves the database.
 //
 //   GET /api/admin/stats
-//   → { users: { total, accounts, new_7d }, workspaces: { total, new_7d, on_plan },
+//   → { users: { total, mayorana, accounts, tafseel, new_7d }, workspaces: { total, new_7d, on_plan },
 //       licences: { live, paid, free } }
-//       users       people as the Users tab lists them: holders of a Mayorana
-//                   licence; accounts is how many of them also have an api0 account
+//       users       the people the Users tab lists, all products together: total
+//                   and new_7d count each person once. mayorana, accounts (api0)
+//                   and tafseel are the totals of its three sub-tabs; someone on
+//                   several is in each, so they can add up to more than total
 //       on_plan     workspaces with a live workspace plan
 //       licences    live Mayorana ones only (an api0 wallet is not one): active
 //                   or trialing, in their paid month
@@ -28,14 +30,48 @@ use crate::app_log;
 use crate::endpoint_store::EndpointStore;
 use crate::middleware::internal_secret::require_internal_secret;
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
+use deadpool_postgres::GenericClient;
 use serde::Deserialize;
 use std::sync::Arc;
 
-use super::users_directory::MAYORANA;
+use super::users_directory::{product_filter, PEOPLE};
 
 /// A Mayorana licence that gives access now (users_directory.rs LIVE).
 const LIVE: &str = "s.licence IS NOT NULL AND s.origin IS DISTINCT FROM 'api0' \
                     AND s.status IN ('active', 'trialing') AND (s.period_end > NOW() OR s.is_free)";
+
+/// How many people each product has, and how many in all, each counted once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PeopleCounts {
+    total: i64,
+    mayorana: i64,
+    api0: i64,
+    tafseel: i64,
+    new_7d: i64,
+}
+
+/// Counted with the Users tab's own clauses, so the strip and the tabs agree.
+async fn people_counts<C: GenericClient>(client: &C) -> Result<PeopleCounts, tokio_postgres::Error> {
+    let of = |product| product_filter(product).unwrap_or_else(|| "FALSE".into());
+    let sql = format!(
+        "WITH people AS ({PEOPLE}),
+         listed AS (
+             SELECT up.created_at, ({}) AS mayorana, ({}) AS api0, ({}) AS tafseel
+               FROM people up LEFT JOIN person_sources ps ON ps.email = lower(up.email)
+         )
+         SELECT count(*),
+                count(*) FILTER (WHERE mayorana),
+                count(*) FILTER (WHERE api0),
+                count(*) FILTER (WHERE tafseel),
+                count(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')
+           FROM listed WHERE mayorana OR api0 OR tafseel",
+        of("mayorana"),
+        of("api0"),
+        of("tafseel"),
+    );
+    let row = client.query_one(&sql, &[]).await?;
+    Ok(PeopleCounts { total: row.get(0), mayorana: row.get(1), api0: row.get(2), tafseel: row.get(3), new_7d: row.get(4) })
+}
 
 pub async fn platform_stats(req: HttpRequest, store: web::Data<Arc<EndpointStore>>) -> impl Responder {
     if let Some(deny) = require_internal_secret(&req) {
@@ -50,20 +86,7 @@ pub async fn platform_stats(req: HttpRequest, store: web::Data<Arc<EndpointStore
     };
 
     let sql = format!(
-        "WITH people AS (
-             SELECT up.created_at, TRUE AS has_account FROM user_preferences up WHERE {MAYORANA}
-             UNION ALL
-             SELECT min(s.created_at), FALSE
-               FROM subscriptions s
-              WHERE s.licence IS NOT NULL
-                AND s.origin IS DISTINCT FROM 'api0'
-                AND NOT EXISTS (SELECT 1 FROM user_preferences a WHERE lower(a.email) = s.email)
-              GROUP BY s.email
-         )
-         SELECT
-             (SELECT count(*) FROM people),
-             (SELECT count(*) FROM people WHERE has_account),
-             (SELECT count(*) FROM people WHERE created_at > NOW() - INTERVAL '7 days'),
+        "SELECT
              (SELECT count(*) FROM tenants),
              (SELECT count(*) FROM tenants WHERE created_at > NOW() - INTERVAL '7 days'),
              (SELECT count(DISTINCT ws.tenant_id) FROM workspace_subscriptions ws
@@ -81,12 +104,23 @@ pub async fn platform_stats(req: HttpRequest, store: web::Data<Arc<EndpointStore
         }
     };
     let n = |i: usize| row.get::<_, i64>(i);
-    let (live, paid) = (n(6), n(7));
+    let (live, paid) = (n(3), n(4));
+    let people = match people_counts(&client).await {
+        Ok(p) => p,
+        Err(e) => {
+            app_log!(error, error = %e, "Admin people count failed");
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"success": false, "error": "Query failed"}));
+        }
+    };
 
     HttpResponse::Ok().json(serde_json::json!({
         "success": true,
-        "users": { "total": n(0), "accounts": n(1), "new_7d": n(2) },
-        "workspaces": { "total": n(3), "new_7d": n(4), "on_plan": n(5) },
+        "users": {
+            "total": people.total, "mayorana": people.mayorana, "accounts": people.api0,
+            "tafseel": people.tafseel, "new_7d": people.new_7d,
+        },
+        "workspaces": { "total": n(0), "new_7d": n(1), "on_plan": n(2) },
         "licences": { "live": live, "paid": paid, "free": live - paid },
     }))
 }
@@ -219,5 +253,34 @@ mod tests {
         assert_eq!(zone(None), None);
         assert_eq!(zone(Some("")), None);
         assert_eq!(zone(Some("UTC'; DROP TABLE x")), None);
+    }
+
+    /// In a transaction that is never committed, on one snapshot, so tests
+    /// running beside it don't change the counts.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn a_person_on_several_products_is_one_user() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let store = crate::endpoint_store::EndpointStore::new(&url).await.expect("store");
+        let mut c = store.get_admin_conn().await.unwrap();
+        let tx = c.transaction().await.unwrap();
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").await.unwrap();
+        let before = super::people_counts(&tx).await.unwrap();
+        tx.batch_execute(
+            r#"INSERT INTO user_preferences (email, hidden_defaults) VALUES ('Everywhere@count.test', ''), ('account@count.test', '');
+               INSERT INTO person_sources (email, seen, created_at) VALUES
+                 ('everywhere@count.test', '{"api0": "x", "mayorana.ch": "x", "tafseel.ch": "x"}', NOW()),
+                 ('reader@count.test', '{"tafseel.ch": "x"}', NOW() - INTERVAL '30 days'),
+                 ('visitor@count.test', '{"api0": "x"}', NOW());"#,
+        )
+        .await
+        .unwrap();
+        let after = super::people_counts(&tx).await.unwrap();
+        // `visitor` has no account and no product: in no tab, so not counted.
+        assert_eq!(after.total - before.total, 3);
+        assert_eq!(after.mayorana - before.mayorana, 1);
+        assert_eq!(after.api0 - before.api0, 2);
+        assert_eq!(after.tafseel - before.tafseel, 2);
+        assert_eq!(after.new_7d - before.new_7d, 2);
     }
 }
