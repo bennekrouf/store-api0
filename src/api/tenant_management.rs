@@ -20,7 +20,11 @@ pub async fn verify_tenant_access(
                 tenant_id = t.id;
             },
             Err(e) => {
-                app_log!(error, email = %tenant_id, error = %e, "Failed to resolve tenant for access verification");
+                if tm::is_no_workspace(&e) {
+                    app_log!(info, email = %tenant_id, "No workspace yet, so no access to verify");
+                } else {
+                    app_log!(error, email = %tenant_id, error = %e, "Failed to resolve tenant for access verification");
+                }
                 // If we can't resolve the email to a tenant, then access is denied (or it doesn't exist)
                 return HttpResponse::Ok().json(serde_json::json!({
                     "success": true,

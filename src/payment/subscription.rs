@@ -194,6 +194,9 @@ pub struct LicenceStatus {
     pub credits_granted: i64,
     pub credits_used: i64,
     pub credits_left: i64,
+    /// Whether a new period brings new credits: a Stripe plan and the free
+    /// allowance do, a licence granted by hand never refills.
+    pub refills: bool,
 }
 
 async fn licence_where(store: &EndpointStore, condition: &str, value: &str) -> Result<Option<LicenceStatus>, String> {
@@ -201,7 +204,8 @@ async fn licence_where(store: &EndpointStore, condition: &str, value: &str) -> R
     let sql = format!(
         "SELECT s.licence, s.id, s.email, s.plan_id, p.name, p.products, s.status, \
                 (s.status IN {live} AND s.period_end > NOW()), \
-                s.cancel_at_period_end, s.period_end, s.credits_granted, s.credits_used \
+                s.cancel_at_period_end, s.period_end, s.credits_granted, s.credits_used, \
+                (s.stripe_customer_id <> '' OR s.is_free) AS refills \
          FROM subscriptions s JOIN plans p ON p.id = s.plan_id \
          WHERE {condition} AND s.licence IS NOT NULL",
         live = LIVE_STATUSES
@@ -223,6 +227,7 @@ async fn licence_where(store: &EndpointStore, condition: &str, value: &str) -> R
             credits_granted: granted,
             credits_used: used,
             credits_left: (granted - used).max(0),
+            refills: r.get(12),
         }
     }))
 }
@@ -1597,6 +1602,7 @@ mod tests {
             credits_granted: 2000,
             credits_used: 2000,
             credits_left: 0,
+            refills: true,
         }
     }
 

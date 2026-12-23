@@ -31,6 +31,14 @@
 //        made if missing. send_email: the licence is emailed to them.
 //   POST /api/admin/licences/topup  { subscription_id, credits }
 //        Adds AI credits to a licence granted by hand → { credits_granted, credits_used }.
+//   POST /api/admin/licences/remove { subscription_id }
+//        Ends a licence granted by hand, now. Its row stays, as an ended one, for
+//        the usage history. Not a Stripe one (it would go on being billed) nor a
+//        free one, gifts included: an email has one, and it is what refills.
+//   POST /api/admin/licences/reveal { subscription_id }
+//        The number of a gift or a licence granted by hand → { licence }. Asked for one at a
+//        time and logged: it spends the holder's credits, so it stays out of the
+//        user directory, which the admin MCP server reads too.
 //
 // All need X-Internal-Secret; the gateway restricts them to the super admin.
 
@@ -553,6 +561,86 @@ pub async fn top_up_licence(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RemoveBody {
+    pub subscription_id: String,
+}
+
+pub async fn remove_licence(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+    body: web::Json<RemoveBody>,
+) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
+    let client = match store.get_admin_conn().await {
+        Ok(c) => c,
+        Err(_) => return server_error("Database unavailable"),
+    };
+    match client
+        .query_opt(
+            "UPDATE subscriptions SET status = 'canceled', period_end = LEAST(period_end, NOW()), updated_at = NOW() \
+              WHERE id = $1 AND licence IS NOT NULL AND stripe_customer_id = '' AND NOT is_free \
+                AND status IN ('active', 'trialing') AND period_end > NOW() \
+              RETURNING email",
+            &[&body.subscription_id],
+        )
+        .await
+    {
+        Ok(Some(row)) => {
+            app_log!(warn, subscription_id = %body.subscription_id, email = %row.get::<_, String>(0), "Granted licence removed by an administrator");
+            HttpResponse::Ok().json(serde_json::json!({ "success": true }))
+        }
+        Ok(None) => bad_request(
+            "Only a live licence granted by hand can be removed: cancel a paid plan in Stripe, and move a gift back to the free plan",
+        ),
+        Err(e) => {
+            app_log!(error, error = %e, "Could not remove a licence");
+            server_error("Update failed")
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RevealBody {
+    pub subscription_id: String,
+}
+
+pub async fn reveal_licence(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+    body: web::Json<RevealBody>,
+) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
+    let client = match store.get_admin_conn().await {
+        Ok(c) => c,
+        Err(_) => return server_error("Database unavailable"),
+    };
+    match client
+        .query_opt(
+            "SELECT licence FROM subscriptions \
+              WHERE id = $1 AND licence IS NOT NULL \
+                AND (gift_paid_plan_id IS NOT NULL OR (stripe_customer_id = '' AND NOT is_free))",
+            &[&body.subscription_id],
+        )
+        .await
+    {
+        Ok(Some(row)) => {
+            // Never the number itself.
+            app_log!(warn, subscription_id = %body.subscription_id, "Licence number shown to an administrator");
+            HttpResponse::Ok().json(serde_json::json!({ "success": true, "licence": row.get::<_, String>(0) }))
+        }
+        Ok(None) => fail(actix_web::http::StatusCode::NOT_FOUND, "Only the number of a gift or of a licence granted by hand can be shown"),
+        Err(e) => {
+            app_log!(error, error = %e, "Could not read a licence number");
+            server_error("Query failed")
+        }
+    }
+}
+
 #[cfg(test)]
 mod grant_tests {
     use super::*;
@@ -563,5 +651,188 @@ mod grant_tests {
         assert_eq!(default_grant_credits(5_000, None), 600_000, "for good counts ten years");
         assert_eq!(default_grant_credits(0, Some(3)), 100_000, "the owner plan gives no monthly credits");
         assert_eq!(default_grant_credits(10_000_000, Some(1200)), MAX_GRANT_CREDITS);
+    }
+}
+
+/// The remove route against a real database: which licences it ends is all in
+/// its SQL. Run with a throwaway Postgres:
+///   TEST_DATABASE_URL=postgres://app:app@localhost:55432/app \
+///     cargo test --bin store -- --ignored remove_route
+#[cfg(test)]
+mod remove_route_db_tests {
+    use super::*;
+    use crate::payment::subscription::{grant_licence, licence_status, Grant};
+    use actix_web::{test, App};
+
+    const SECRET_VAR: &str = "API0_INTERNAL_SECRET";
+
+    #[actix_web::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn the_remove_route_ends_one_granted_licence_and_nothing_else() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        if std::env::var(SECRET_VAR).unwrap_or_default().is_empty() {
+            std::env::set_var(SECRET_VAR, "test-secret");
+        }
+        let secret = std::env::var(SECRET_VAR).unwrap();
+        let store = Arc::new(EndpointStore::new(&url).await.expect("store"));
+        let c = store.get_admin_conn().await.unwrap();
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let email = format!("remove-{run}@example.com");
+
+        let grant = || Grant { email: &email, plan_id: "owner", months: Some(12), credits: 2_000, send_email: false };
+        let removed = grant_licence(&store, grant()).await.unwrap();
+        let kept = grant_licence(&store, grant()).await.unwrap();
+        // The same person's gift (a free licence on a paid plan) and Stripe plan.
+        let (gift, paid) = (format!("free_{run}"), format!("sub_{run}"));
+        for (id, customer, is_free, gift_from) in [(&gift, "", true, Some("owner")), (&paid, "cus_test", false, None)] {
+            c.execute(
+                "INSERT INTO subscriptions (id, email, plan_id, stripe_customer_id, status, period_start, period_end, \
+                                            credits_granted, licence, is_free, gift_paid_plan_id) \
+                 VALUES ($1, $2, 'owner', $3, 'active', NOW(), NOW() + INTERVAL '1 month', 2000, $1, $4, $5)",
+                &[id, &email, &customer, &is_free, &gift_from],
+            )
+            .await
+            .unwrap();
+        }
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::clone(&store)))
+                .route("/api/admin/licences/remove", web::post().to(remove_licence)),
+        )
+        .await;
+        let remove = |id: &str, secret: Option<&str>| {
+            let mut req = test::TestRequest::post()
+                .uri("/api/admin/licences/remove")
+                .set_json(serde_json::json!({ "subscription_id": id }));
+            if let Some(s) = secret {
+                req = req.insert_header(("X-Internal-Secret", s));
+            }
+            let app = &app;
+            async move { test::call_service(app, req.to_request()).await.status().as_u16() }
+        };
+        let live = || async {
+            c.query(
+                "SELECT id FROM subscriptions WHERE email = $1 AND status = 'active' AND period_end > NOW() ORDER BY id",
+                &[&email],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+        };
+        let sorted = |ids: &[&String]| {
+            let mut ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+            ids.sort();
+            ids
+        };
+        let all = sorted(&[&removed.subscription_id, &kept.subscription_id, &gift, &paid]);
+
+        // Refused, and nothing ends: no secret, a gift, a Stripe plan, an unknown id.
+        assert_eq!(remove(&removed.subscription_id, None).await, 401);
+        assert_eq!(remove(&gift, Some(&secret)).await, 400, "a gift is the licence that refills");
+        assert_eq!(remove(&paid, Some(&secret)).await, 400, "Stripe would go on billing it");
+        assert_eq!(remove("grant_unknown", Some(&secret)).await, 400);
+        assert_eq!(live().await, all);
+
+        // The granted one ends at once; the person's others stay.
+        assert_eq!(remove(&removed.subscription_id, Some(&secret)).await, 200);
+        assert_eq!(live().await, sorted(&[&kept.subscription_id, &gift, &paid]));
+        let ended = licence_status(&store, &removed.licence).await.unwrap().expect("the row stays, for the history");
+        assert!(!ended.active);
+        assert_eq!(ended.status, "canceled");
+        assert!(licence_status(&store, &kept.licence).await.unwrap().unwrap().active);
+        assert_eq!(remove(&removed.subscription_id, Some(&secret)).await, 400, "already ended");
+
+        c.execute("DELETE FROM subscriptions WHERE email = $1", &[&email]).await.unwrap();
+    }
+}
+
+/// The reveal route against a real database: whose number it gives is all in
+/// its SQL. Run with a throwaway Postgres:
+///   TEST_DATABASE_URL=postgres://app:app@localhost:55432/app \
+///     cargo test --bin store -- --ignored reveal_route
+#[cfg(test)]
+mod reveal_route_db_tests {
+    use super::*;
+    use crate::payment::subscription::{grant_licence, Grant};
+    use actix_web::{test, App};
+
+    const SECRET_VAR: &str = "API0_INTERNAL_SECRET";
+
+    #[actix_web::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn the_reveal_route_gives_only_a_gifts_or_a_granted_licences_number() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        if std::env::var(SECRET_VAR).unwrap_or_default().is_empty() {
+            std::env::set_var(SECRET_VAR, "test-secret");
+        }
+        let secret = std::env::var(SECRET_VAR).unwrap();
+        let store = Arc::new(EndpointStore::new(&url).await.expect("store"));
+        let c = store.get_admin_conn().await.unwrap();
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let email = |who: &str| format!("reveal-{who}-{run}@example.com");
+        let id = |who: &str| format!("{who}_{run}");
+        let number = |who: &str| format!("NUMBER-{who}-{run}");
+
+        let holder = email("granted");
+        let granted =
+            grant_licence(&store, Grant { email: &holder, plan_id: "owner", months: None, credits: 10, send_email: false })
+                .await
+                .unwrap();
+        // One email each: an email has a single free licence.
+        for (who, customer, is_free, gift_from) in [
+            ("gift", "", true, Some("owner")),
+            ("stripegift", "cus_test", false, Some("owner")),
+            ("free", "", true, None),
+            ("paid", "cus_test", false, None),
+        ] {
+            c.execute(
+                "INSERT INTO subscriptions (id, email, plan_id, stripe_customer_id, status, period_start, period_end, \
+                                            credits_granted, licence, is_free, gift_paid_plan_id) \
+                 VALUES ($1, $2, 'owner', $3, 'active', NOW(), NOW() + INTERVAL '1 month', 10, $4, $5, $6)",
+                &[&id(who), &email(who), &customer, &number(who), &is_free, &gift_from],
+            )
+            .await
+            .unwrap();
+        }
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::clone(&store)))
+                .route("/api/admin/licences/reveal", web::post().to(reveal_licence)),
+        )
+        .await;
+        // The status, and the number when one is given.
+        let reveal = |id: String, secret: Option<&str>| {
+            let mut req = test::TestRequest::post()
+                .uri("/api/admin/licences/reveal")
+                .set_json(serde_json::json!({ "subscription_id": id }));
+            if let Some(s) = secret {
+                req = req.insert_header(("X-Internal-Secret", s));
+            }
+            let app = &app;
+            async move {
+                let res = test::call_service(app, req.to_request()).await;
+                let status = res.status().as_u16();
+                let body: serde_json::Value = test::read_body_json(res).await;
+                (status, body["licence"].as_str().map(str::to_string))
+            }
+        };
+
+        let s = Some(secret.as_str());
+        assert_eq!(reveal(granted.subscription_id.clone(), s).await, (200, Some(granted.licence.clone())));
+        assert_eq!(reveal(id("gift"), s).await, (200, Some(number("gift"))));
+        assert_eq!(reveal(id("stripegift"), s).await, (200, Some(number("stripegift"))));
+
+        // Refused, without the number.
+        assert_eq!(reveal(id("paid"), s).await, (404, None), "a paying customer's number stays theirs");
+        assert_eq!(reveal(id("free"), s).await, (404, None));
+        assert_eq!(reveal(id("unknown"), s).await, (404, None));
+        assert_eq!(reveal(id("gift"), None).await, (401, None));
+        assert_eq!(reveal(id("gift"), Some("guess")).await, (401, None));
+
+        c.execute("DELETE FROM subscriptions WHERE email LIKE $1", &[&format!("reveal-%-{run}@example.com")]).await.unwrap();
     }
 }
