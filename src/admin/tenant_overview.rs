@@ -77,7 +77,9 @@ struct TenantFacts {
     api_key_count: i64,
     consumer_count: i64,
     has_downstream_auth: bool,
-    has_live_plan: bool,
+    /// Nobody ever set anything up in it ([`UNTOUCHED`]): what the Empty view
+    /// lists and the prune removes.
+    untouched: bool,
 }
 
 fn filled(v: &Option<String>) -> bool {
@@ -97,18 +99,6 @@ impl TenantFacts {
             || self.endpoint_count > 0
             || self.mcp_tool_count > 0
             || self.group_count > 0
-    }
-
-    /// Holds nothing at all: what "Hide empty" hides and the prune offers.
-    fn is_empty(&self) -> bool {
-        !filled(&self.mcp_client_id)
-            && self.group_count == 0
-            && self.endpoint_count == 0
-            && self.mcp_tool_count == 0
-            && self.api_key_count == 0
-            && self.consumer_count == 0
-            && !self.has_downstream_auth
-            && !self.has_live_plan
     }
 }
 
@@ -173,10 +163,10 @@ fn has_risk(findings: &[serde_json::Value]) -> bool {
 fn in_view(view: &str, facts: &TenantFacts, findings: &[serde_json::Value]) -> bool {
     match view {
         "all" => true,
-        "empty" => facts.is_empty(),
+        "empty" => facts.untouched,
         "attention" => !findings.is_empty(),
         "risk" => has_risk(findings),
-        _ => !facts.is_empty(),
+        _ => !facts.untouched,
     }
 }
 
@@ -293,7 +283,7 @@ pub async fn tenants_overview(
     // lists here: those are fetched for the returned page only.
     let rows = client
         .query(
-            "SELECT
+            &format!("SELECT
                  t.id,
                  t.name,
                  t.credit_balance,
@@ -346,7 +336,8 @@ pub async fn tenants_overview(
                  -- Its live tenant plan, if any.
                  lp.plan_id,
                  lp.name,
-                 lp.on_stripe
+                 lp.on_stripe,
+                 {UNTOUCHED}
              FROM tenants t
              -- The default connection only: a tenant with named connections
              -- would otherwise appear once per connection.
@@ -361,7 +352,7 @@ pub async fn tenants_overview(
                   ORDER BY ws.period_end DESC
                   LIMIT 1
              ) lp ON TRUE
-             ORDER BY lower(t.name), t.id",
+             ORDER BY lower(t.name), t.id"),
             &[],
         )
         .await
@@ -413,10 +404,10 @@ pub async fn tenants_overview(
             api_key_count: r.get(11),
             has_downstream_auth: r.get(12),
             consumer_count: r.get(22),
-            has_live_plan: r.get::<_, Option<String>>(30).is_some(),
+            untouched: r.get(33),
         };
         let findings = diagnose(&facts, &tenant_leaks);
-        empty += facts.is_empty() as i64;
+        empty += facts.untouched as i64;
         attention += !findings.is_empty() as i64;
         risk += has_risk(&findings) as i64;
 
@@ -827,7 +818,7 @@ mod identity_leak_tests {
             api_key_count: 0,
             consumer_count: 0,
             has_downstream_auth: false,
-            has_live_plan: false,
+            untouched: false,
         }
     }
 
@@ -858,16 +849,8 @@ mod identity_leak_tests {
     }
 
     #[test]
-    fn a_tenant_on_a_plan_is_not_empty() {
-        let t = TenantFacts { has_live_plan: true, ..facts() };
-        assert!(!t.is_empty());
-        assert!(EMPTY_TENANTS.contains("workspace_subscriptions"));
-    }
-
-    #[test]
     fn an_untouched_tenant_is_empty_and_not_flagged() {
-        let t = facts();
-        assert!(t.is_empty());
+        let t = TenantFacts { untouched: true, ..facts() };
         assert!(diagnose(&t, &[]).is_empty());
         assert!(in_view("all", &t, &[]));
         assert!(in_view("empty", &t, &[]));
@@ -1117,6 +1100,15 @@ pub(crate) fn cascade_steps() -> Vec<(&'static str, String)> {
           WHERE g.tenant_id = $1";
 
     vec![
+        // Its people had a tenant: once it is gone they must not look like
+        // someone who never finished the setup (admin::setup_reminder).
+        (
+            "person_sources.setup_reminder_sent_at",
+            "UPDATE person_sources SET setup_reminder_sent_at = NOW()
+              WHERE setup_reminder_sent_at IS NULL
+                AND email IN (SELECT lower(email) FROM tenant_users WHERE tenant_id = $1)"
+                .to_string(),
+        ),
         // Anyone defaulting to this tenant falls back to a fresh personal one.
         (
             "user_preferences.default_tenant_id",
@@ -1397,36 +1389,53 @@ fn default_true() -> bool {
     true
 }
 
-/// Tenants that hold nothing anyone would miss.
+/// Whether tenant `t` holds nothing anyone would miss, as a SQL condition. The
+/// one definition of "empty": the overview counts with it and the prune deletes
+/// with it, so the button never promises something else than it does.
 ///
-/// "Empty" deliberately ignores credits: a balance is not content, and an
-/// account nobody reaches is not worth keeping for it. It does *not* ignore a
-/// client id — a tenant somebody has wired a connector to is in use even before
-/// anything is imported into it, and deleting it would break that connector.
+/// A client id is no sign of use by itself, since every personal tenant is
+/// created with a random one (`new_mcp_client_id`). One its owner chose is, and
+/// so is a renamed tenant.
 ///
-/// Consumer links count as content too: a tenant whose users were attached to a
-/// provider still records a relationship worth keeping. So does a live plan:
-/// someone is paying for this tenant, or was given it.
-const EMPTY_TENANTS: &str = "
-    SELECT t.id, t.name, t.credit_balance
-      FROM tenants t
-     WHERE t.mcp_client_id IS NULL
-       AND NOT EXISTS (SELECT 1 FROM api_groups g WHERE g.tenant_id = t.id)
-       AND NOT EXISTS (SELECT 1 FROM mcp_tools m WHERE m.tenant_id = t.id)
-       AND NOT EXISTS (SELECT 1 FROM api_keys k
-                        WHERE k.tenant_id = t.id OR k.provider_tenant_id = t.id)
-       AND NOT EXISTS (SELECT 1 FROM tenant_users tu
-                        WHERE tu.tenant_id = t.id AND tu.role = 'consumer')
-       AND NOT EXISTS (SELECT 1 FROM tenant_downstream_auth d WHERE d.tenant_id = t.id)
-       AND NOT EXISTS (SELECT 1 FROM workspace_subscriptions ws
-                        WHERE ws.tenant_id = t.id AND ws.status IN ('active', 'trialing')
-                          AND ws.period_end > NOW())
-     ORDER BY t.created_at ASC";
+/// Never empty: a tenant with credits or any credit history (somebody may have
+/// paid), one with colleagues, invites, consumers or any plan, past or present,
+/// and one less than a day old, whose owner may be in the middle of the setup.
+const UNTOUCHED: &str = "COALESCE(
+           t.created_at < NOW() - INTERVAL '1 day'
+       AND (COALESCE(btrim(t.mcp_client_id), '') = ''
+            OR (t.name LIKE 'Personal — %' AND t.mcp_client_id ~ '^ws-[a-z0-9]{8}$'))
+       AND t.credit_balance = 0
+       AND t.first_call_at IS NULL
+       AND t.google_client_id IS NULL
+       AND t.idp_issuer IS NULL
+       AND NOT t.allow_api0_signin
+       AND t.legal_entity_id IS NULL
+       AND (SELECT count(*) FROM tenant_users x WHERE x.tenant_id = t.id) <= 1
+       AND NOT EXISTS (SELECT 1 FROM tenant_users x WHERE x.tenant_id = t.id AND x.role = 'consumer')
+       AND NOT EXISTS (SELECT 1 FROM tenant_invites x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM api_groups x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM mcp_tools x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM api_keys x
+                        WHERE x.tenant_id = t.id OR x.provider_tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM api_usage_logs x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM llm_usage x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM credit_transactions x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM tenant_downstream_auth x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM user_downstream_credentials x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM messaging_channels x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM whatsapp_channels x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM subscriptions x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM workspace_subscriptions x WHERE x.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM legal_acceptances x WHERE x.tenant_id = t.id)
+     , FALSE)";
+
+fn empty_tenants_sql() -> String {
+    format!("SELECT t.id, t.name, t.credit_balance FROM tenants t WHERE {UNTOUCHED} ORDER BY t.created_at ASC")
+}
 
 /// POST /api/internal/tenants/prune-empty
 ///
-/// Removes every tenant holding no groups, endpoints, tools, keys, consumers,
-/// downstream auth or client id. Defaults to a dry run: the caller sees the list
+/// Removes every tenant nobody ever set up ([`UNTOUCHED`]). Defaults to a dry run: the caller sees the list
 /// first and has to ask again to actually delete.
 pub async fn prune_empty_tenants(
     req: HttpRequest,
@@ -1447,7 +1456,7 @@ pub async fn prune_empty_tenants(
         }
     };
 
-    let rows = match client.query(EMPTY_TENANTS, &[]).await {
+    let rows = match client.query(&empty_tenants_sql(), &[]).await {
         Ok(r) => r,
         Err(e) => {
             app_log!(error, error = %e, "prune_empty_tenants: query failed");
@@ -1595,5 +1604,35 @@ mod db_tests {
         EndpointStore::new(&url).await.expect("store");
         assert!(has_index(&c).await, "and created at the next start once they don't");
         c.execute("DELETE FROM tenants WHERE id = $1", &[&a]).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn only_an_untouched_personal_tenant_is_empty() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let store = EndpointStore::new(&url).await.expect("store");
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let c = store.get_admin_conn().await.unwrap();
+        let mut ids = std::collections::HashMap::new();
+        for who in ["untouched", "today", "credits", "renamed", "chosen", "signin"] {
+            let t = crate::endpoint_store::tenant_management::get_or_create_personal_tenant(
+                &store, &format!("{who}-{run}@example.com"),
+            ).await.unwrap();
+            if who != "today" {
+                c.execute("UPDATE tenants SET created_at = NOW() - INTERVAL '3 days' WHERE id = $1", &[&t.id]).await.unwrap();
+            }
+            ids.insert(who, t.id);
+        }
+        for (who, set) in [
+            ("credits", "credit_balance = 5".to_string()),
+            ("renamed", format!("name = 'Acme {run}'")),
+            ("chosen", format!("mcp_client_id = 'acme-{run}'")),
+            ("signin", "allow_api0_signin = TRUE".to_string()),
+        ] {
+            c.execute(&format!("UPDATE tenants SET {set} WHERE id = $1"), &[&ids[who]]).await.unwrap();
+        }
+        let empty: Vec<String> = c.query(&empty_tenants_sql(), &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        let found: Vec<&str> = ids.iter().filter(|(_, id)| empty.contains(id)).map(|(who, _)| *who).collect();
+        assert_eq!(found, ["untouched"]);
     }
 }

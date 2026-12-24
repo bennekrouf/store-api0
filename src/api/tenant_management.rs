@@ -119,9 +119,9 @@ pub struct CreateWorkspaceRequest {
     pub email: String,
 }
 
-/// POST /user/workspace — `{ email }`. The setup step's "create my workspace":
-/// the one place a first-time account gets its workspace. Signing in and
-/// reading never create one, so curious visitors leave an account row (their
+/// POST /user/workspace — `{ email }`. Called when the setup saves its first
+/// answers, not when it opens. Signing in, reading and opening the setup never
+/// create a workspace, so curious visitors leave an account row (their
 /// email) and no tenant. Idempotent: an account that already has a workspace,
 /// or was invited into one, gets that one back. Behind X-Internal-Secret.
 pub async fn create_workspace(

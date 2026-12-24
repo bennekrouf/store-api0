@@ -73,6 +73,9 @@ pub enum EmailKind {
     /// `link_ref` names the workspace's Get started page (/link/<link_ref>).
     WorkspaceInvite { workspace: String, role: String, invited_by: String, has_account: bool, link_ref: String },
     // ── Tier 3 — engagement ──────────────────────────────────────────────────
+    /// Signed in, but stopped before the setup saved anything, so there is no
+    /// workspace. Sent once.
+    SetupUnfinished,
     /// A day after signing up, no tool call yet. `has_tools`: they added an
     /// API, so what is left is connecting Claude; otherwise, adding one.
     Nudge { has_tools: bool, credits: i64 },
@@ -142,6 +145,7 @@ impl EmailKind {
             Self::MonthlyDigest { .. }     => "monthly_digest",
             Self::ProviderConnected { .. } => "provider_connected",
             Self::WorkspaceInvite { .. }   => "workspace_invite",
+            Self::SetupUnfinished          => "setup_unfinished",
             Self::Nudge { .. }             => "nudge",
             Self::NudgeFollowUp            => "nudge_follow_up",
             Self::WinBack { .. }           => "win_back",
@@ -175,6 +179,7 @@ impl EmailKind {
                 if *has_account { format!("You've been added to {}", workspace) }
                 else            { format!("You're invited to join {}", workspace) }
             }
+            Self::SetupUnfinished                            => "Finish setting up api0".into(),
             Self::Nudge { has_tools: true, .. }              => "One step left: connect Claude to your tools".into(),
             Self::Nudge { has_tools: false, .. }             => "Turn your first API into a Claude tool".into(),
             Self::NudgeFollowUp                              => "Stuck setting up api0? Reply and I'll help".into(),
@@ -197,6 +202,7 @@ impl EmailKind {
         matches!(
             self,
             Self::MonthlyDigest { .. }
+                | Self::SetupUnfinished
                 | Self::Nudge { .. }
                 | Self::NudgeFollowUp
                 | Self::WinBack { .. }
@@ -229,7 +235,7 @@ impl EmailKind {
             | Self::PlanGifted { lang, .. }
             | Self::LicenceCreditsLow { lang, .. } => lang.sender_name(),
             Self::AppDigest { .. } => "mayorana",
-            Self::NudgeFollowUp => "Benek from api0",
+            Self::NudgeFollowUp | Self::SetupUnfinished => "Benek from api0",
             _ => "api0",
         }
     }
@@ -240,6 +246,7 @@ impl EmailKind {
             self,
             Self::LicenceIssued { .. } | Self::PlanCancelled { .. } | Self::PlanComeBack { .. } | Self::PlanGifted { .. }
                 | Self::LicenceCreditsLow { .. } | Self::NudgeFollowUp
+                | Self::SetupUnfinished
         )
     }
 
@@ -434,6 +441,17 @@ impl EmailKind {
             }
 
             // ── Tier 3 ───────────────────────────────────────────────────────
+            Self::SetupUnfinished => r#"<p>Hi,</p>
+<p>You signed in to api0 but didn't finish the setup, so nothing has been created yet. It takes a few minutes:</p>
+<ol style="padding-left:20px">
+  <li>Say where your people's work accounts live</li>
+  <li>Import your API's OpenAPI description</li>
+  <li>Choose how api0 reaches your API</li>
+</ol>
+<p><a href="https://app.api0.ai/?view=setup" style="display:inline-block;padding:10px 20px;background:#6366F1;color:white;text-decoration:none;border-radius:6px">Finish the setup</a></p>
+<p>If something got in the way, reply to this email and I'll help.</p>
+<p>Benek, api0</p>"#.to_string(),
+
             // Greets nobody by name: all we have is the workspace name, and
             // "Personal — bob" is not a name.
             Self::Nudge { has_tools, credits } => {

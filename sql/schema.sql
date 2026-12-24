@@ -1298,6 +1298,9 @@ ON CONFLICT (email) DO NOTHING;
 -- product page, panel or download): { <product>: { first_at, last_at, count,
 -- via, action } }, action being 'download' or 'sign-in', of the last one.
 ALTER TABLE person_sources ADD COLUMN IF NOT EXISTS products JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- Set when someone who signed in on api0 and never got as far as a workspace is
+-- sent the one email about it (admin::setup_reminder).
+ALTER TABLE person_sources ADD COLUMN IF NOT EXISTS setup_reminder_sent_at TIMESTAMPTZ;
 
 -- ── Named downstream connections ────────────────────────────────────────────
 -- A tenant used to have exactly one downstream auth profile, so one customer
