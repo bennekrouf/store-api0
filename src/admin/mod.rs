@@ -12,6 +12,7 @@ pub mod llm_models;
 pub mod llm_recommendations;
 pub mod tenant_region;
 pub mod security_audit;
+pub mod setup_reminder;
 pub mod security_map;
 pub mod legal_details;
 pub mod agreement_pdf;

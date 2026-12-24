@@ -383,6 +383,7 @@ mod tests {
         assert!(digest.is_optional());
         assert!(EmailKind::Nudge { has_tools: false, credits: 0 }.is_optional());
         assert!(EmailKind::NudgeFollowUp.is_optional());
+        assert!(EmailKind::SetupUnfinished.is_optional());
         assert!(EmailKind::WinBack { name: "x".into() }.is_optional());
         assert!(EmailKind::WhatsNew { feature_title: "x".into(), description: "y".into() }.is_optional());
         assert!(!EmailKind::Welcome { name: "x".into(), key_prefix: "k".into(), credits: 0 }.is_optional());
