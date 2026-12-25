@@ -109,8 +109,8 @@ fn diagnose(t: &TenantFacts, leaks: &[serde_json::Value]) -> Vec<serde_json::Val
         out.push(serde_json::json!({"severity": severity, "text": text}));
     };
 
-    // forward_identity defaults to on, so a third-party tool leaks until somebody
-    // remembers to switch it off — and nothing fails while it does.
+    // Rows from before new endpoints defaulted to off still forward, and so does
+    // one set to true: nothing fails while a third party receives them.
     if !leaks.is_empty() {
         let mut hosts: Vec<&str> = leaks.iter().filter_map(|l| l["host"].as_str()).collect();
         let mut seen = HashSet::new();
@@ -625,10 +625,10 @@ pub async fn tenants_overview(
 
 // ── Identity leaks ────────────────────────────────────────────────────────────
 //
-// `forward_identity` defaults to true on both tools and endpoints, which is right
-// for a first-party backend and wrong for anything else: a tool pointed at Azure
-// DevOps that nobody remembered to switch off sends X-Internal-Secret and the
-// caller's email to Microsoft on every call. Nothing fails, so nothing notices.
+// `forward_identity` sends the caller's email and workspace ids with each call.
+// New endpoints get it only for a first-party host (carried_settings.rs), but
+// older rows have it on, or unset which means on. Nothing fails when a third
+// party receives them, so nothing notices.
 
 /// The domains trusted with api0's identity headers, subdomains included.
 ///

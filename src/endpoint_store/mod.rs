@@ -10,6 +10,7 @@ pub mod user_credentials;
 pub mod api_key_management;
 pub mod mcp_tools_management;
 pub mod kill_switch;
+pub mod endpoint_identity;
 pub mod mcp_instructions;
 mod authorized_domains;
 mod cleanup;
@@ -17,6 +18,7 @@ pub mod db_helpers;
 mod delete_user_api_group;
 mod errors;
 mod get_api_groups_by_email;
+pub(crate) mod carried_settings;
 mod manage_single_endpoint;
 use crate::endpoint_store::db_helpers::ResultExt;
 mod delete_user_endpoint;
@@ -217,6 +219,24 @@ impl EndpointStore {
         api_group: &ApiGroupWithEndpoints,
     ) -> Result<usize, StoreError> {
         add_user_api_group::add_user_api_group(self, email, api_group).await
+    }
+
+    pub(crate) async fn group_settings(
+        &self,
+        group_id: &str,
+    ) -> Result<carried_settings::Carried, StoreError> {
+        let client = self.get_admin_conn().await?;
+        carried_settings::snapshot(&**client, &[group_id.to_string()]).await
+    }
+
+    pub(crate) async fn restore_group_settings(
+        &self,
+        group_id: &str,
+        carried: &carried_settings::Carried,
+        stated: &[String],
+    ) -> Result<(), StoreError> {
+        let client = self.get_admin_conn().await?;
+        carried_settings::restore(&**client, group_id, carried, stated).await
     }
 
     pub async fn delete_user_api_group(

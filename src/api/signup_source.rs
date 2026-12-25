@@ -3,7 +3,7 @@
 // Where a person came from, and where they sign in. Behind X-Internal-Secret
 // (gateway-proxied).
 //
-//   PUT /user/signup-source — { email, via, source?: { referrer, landing, utm_source, product, … } }
+//   PUT /user/signup-source — { email, via, country?, source?: { referrer, landing, utm_source, product, … } }
 //
 // Every front-end reports a sign-in under its own `via`: the api0 dashboard,
 // a site that signs people in through the gateway, a desktop app asking for
@@ -14,6 +14,9 @@
 // referrer and tags that front-end saw on their first landing. Only then, and
 // only once: a returning user who arrives from a newsletter link has not
 // "signed up" from it, and the first touch is the one that brought them.
+//
+// `country` is the gateway's lookup of where the report came from: the latest
+// known one is kept, as a two-letter code and never an address.
 
 use crate::app_log;
 use crate::endpoint_store::EndpointStore;
@@ -55,6 +58,8 @@ pub struct SignupSourceRequest {
     pub via: Option<String>,
     #[serde(default)]
     pub source: Value,
+    #[serde(default)]
+    pub country: Option<String>,
 }
 
 /// The kept fields of `source`, trimmed and cut to length; `None` when nothing
@@ -87,6 +92,13 @@ pub fn clean_via(via: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// A two-letter country code in upper case; `None` for anything else, so
+/// nothing longer (an address, say) is ever kept.
+pub fn clean_country(country: &str) -> Option<String> {
+    let code = country.trim();
+    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic())).then(|| code.to_ascii_uppercase())
+}
+
 /// The first_source a report would write: its tags, plus where it came in.
 fn first_source(via: &str, source: Option<Value>) -> Value {
     let mut first = match source {
@@ -113,6 +125,7 @@ pub async fn record<C: GenericClient>(
     email: &str,
     via: &str,
     source: Option<Value>,
+    country: Option<&str>,
 ) -> Result<bool, tokio_postgres::Error> {
     let email = email.trim().to_lowercase();
     // New: nothing about them, account or licence, is older than a day. A day
@@ -130,17 +143,21 @@ pub async fn record<C: GenericClient>(
     // What this sign-in was for, new or returning: kept per product.
     let (product, action) = product_of(source.as_ref());
     let first = new.then(|| first_source(via, source));
+    // An unknown country leaves the one already known.
+    let country = country.and_then(clean_country);
     let row = client
         .query_one(
-            "INSERT INTO person_sources AS ps (email, first_source, seen, products)
+            "INSERT INTO person_sources AS ps (email, first_source, seen, products, country)
              VALUES ($1, $2, jsonb_build_object($3::text, NOW()),
                      CASE WHEN $4::text IS NULL THEN '{}'::jsonb
                           ELSE jsonb_build_object($4::text, jsonb_build_object(
                                  'first_at', NOW(), 'last_at', NOW(), 'count', 1,
-                                 'via', $3::text, 'action', $5::text)) END)
+                                 'via', $3::text, 'action', $5::text)) END,
+                     $6)
              ON CONFLICT (email) DO UPDATE
                 SET seen = ps.seen || jsonb_build_object($3::text, NOW()),
                     first_source = COALESCE(ps.first_source, EXCLUDED.first_source),
+                    country = COALESCE(EXCLUDED.country, ps.country),
                     products = CASE WHEN $4::text IS NULL THEN ps.products
                                     ELSE ps.products || jsonb_build_object($4::text, jsonb_build_object(
                                            'first_at', COALESCE(ps.products->$4::text->'first_at', to_jsonb(NOW())),
@@ -148,7 +165,7 @@ pub async fn record<C: GenericClient>(
                                            'count', COALESCE((ps.products->$4::text->>'count')::int, 0) + 1,
                                            'via', $3::text, 'action', $5::text)) END
              RETURNING first_source IS NOT NULL AND first_source = $2",
-            &[&email, &first, &via, &product, &action],
+            &[&email, &first, &via, &product, &action, &country],
         )
         .await?;
     // NULL when nothing was offered ($2 NULL).
@@ -157,9 +174,9 @@ pub async fn record<C: GenericClient>(
 
 /// `record`, from a route whose answer does not depend on it: a failure is
 /// only logged.
-pub async fn record_quietly(store: &EndpointStore, email: &str, via: &str, source: Option<Value>) {
+pub async fn record_quietly(store: &EndpointStore, email: &str, via: &str, country: Option<&str>) {
     let result = match store.get_admin_conn().await {
-        Ok(client) => record(&client, email, via, source).await.map_err(|e| e.to_string()),
+        Ok(client) => record(&client, email, via, None, country).await.map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };
     if let Err(e) = result {
@@ -189,7 +206,7 @@ pub async fn set_signup_source_handler(
             return HttpResponse::InternalServerError().json(serde_json::json!({ "success": false }));
         }
     };
-    match record(&client, &body.email, &via, source).await {
+    match record(&client, &body.email, &via, source, body.country.as_deref()).await {
         Ok(first) => {
             if first {
                 app_log!(info, email = %body.email, via = %via, "Signup source recorded");
@@ -249,6 +266,14 @@ mod tests {
         assert!(clean_source(&json!({ "referrer": "  " })).is_none());
         assert!(clean_source(&json!("https://x.com")).is_none());
         assert!(clean_source(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn country_is_a_two_letter_code_or_nothing() {
+        assert_eq!(clean_country(" cn ").as_deref(), Some("CN"));
+        for not in ["", "China", "1.2.3.4", "C1", "é"] {
+            assert_eq!(clean_country(not), None, "{not}");
+        }
     }
 
     #[test]

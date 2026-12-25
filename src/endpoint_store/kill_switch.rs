@@ -175,16 +175,16 @@ fn disabled_json(d: &Option<(String, String)>) -> serde_json::Value {
 }
 
 /// Members who may flip the switch.
-fn can_change(role: &str) -> bool {
+pub(crate) fn can_change(role: &str) -> bool {
     matches!(role, "owner" | "admin")
 }
 
-struct Caller {
-    tenant_id: String,
-    role: String,
+pub(crate) struct Caller {
+    pub(crate) tenant_id: String,
+    pub(crate) role: String,
 }
 
-async fn caller(store: &EndpointStore, email: &str) -> Result<Caller, StoreError> {
+pub(crate) async fn caller(store: &EndpointStore, email: &str) -> Result<Caller, StoreError> {
     let tenant = get_default_tenant(store, email).await?;
     let client = store.get_admin_conn().await?;
     let row = client

@@ -1,4 +1,5 @@
 use crate::app_log;
+use crate::endpoint_store::carried_settings;
 use crate::endpoint_store::db_helpers::ResultExt;
 use crate::endpoint_store::{
     generate_id_from_text, ApiGroupWithEndpoints, EndpointStore, StoreError,
@@ -80,6 +81,8 @@ pub async fn replace_user_api_groups(
         .iter()
         .map(|r| r.get(0))
         .collect();
+    // What the workspace set on them, put back once they are re-created.
+    let carried = carried_settings::snapshot(&*tx, &old_groups).await?;
     for sql in [
         "DELETE FROM parameter_alternatives WHERE endpoint_id = ANY($1)",
         "DELETE FROM parameters WHERE endpoint_id = ANY($1)",
@@ -97,6 +100,8 @@ pub async fn replace_user_api_groups(
     app_log!(info, tenant_id = %tenant_id, groups = old_groups.len(), endpoints = old_endpoints.len(),
         "Replaced the tenant's previous API groups");
 
+    // (group id, endpoint ids whose forward_identity the file states)
+    let mut recreated: Vec<(String, Vec<String>)> = Vec::new();
     for group_with_endpoints in &api_groups {
         let group = &group_with_endpoints.group;
 
@@ -145,6 +150,8 @@ pub async fn replace_user_api_groups(
         .await
         .to_store_error()?;
 
+        recreated.push((group_id.clone(), Vec::new()));
+
         // Process endpoints for this group
         for endpoint in &group_with_endpoints.endpoints {
             let response_fields = crate::endpoint_store::mcp_tools_management::clean_response_fields(
@@ -155,6 +162,12 @@ pub async fn replace_user_api_groups(
             } else {
                 endpoint.id.clone()
             };
+
+            if endpoint.forward_identity.is_some() {
+                if let Some((_, stated)) = recreated.last_mut() {
+                    stated.push(endpoint_id.clone());
+                }
+            }
 
             let endpoint_exists_row = tx
                 .query_opt("SELECT 1 FROM endpoints WHERE id = $1", &[&endpoint_id])
@@ -183,7 +196,7 @@ pub async fn replace_user_api_groups(
                         &endpoint.suggested_sentence,
                         &endpoint.content_type,
                         &endpoint.body_template,
-                        &endpoint.forward_identity,
+                        &carried_settings::new_forward_identity(endpoint.forward_identity, &endpoint.base),
                         &response_fields,
                     ],
                 )
@@ -265,6 +278,11 @@ pub async fn replace_user_api_groups(
         endpoint_count = imported_count,
         "Successfully imported API groups and endpoints"
     );
+
+    // Re-created endpoints take back what the workspace had set on them.
+    for (group_id, stated) in &recreated {
+        carried_settings::restore(&*tx, group_id, &carried, stated).await?;
+    }
 
     tx.commit().await.to_store_error()?;
     Ok(imported_count)
@@ -362,6 +380,46 @@ mod db_tests {
             )
             .await.unwrap().get(0);
         assert!(!identity, "no api0 identity headers to a third party");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn a_reimport_keeps_the_kill_switch_and_identity_settings() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let store = EndpointStore::new(&url).await.expect("store");
+        let email = format!("carry-{}@example.com", uuid::Uuid::new_v4().simple());
+        let tenant = get_or_create_personal_tenant(&store, &email).await.unwrap().id;
+        let groups = doc(&[("Billing", "list invoices")]).api_groups;
+        let import = || store.replace_user_api_groups(&email, groups.clone(), Some(&tenant));
+        import().await.unwrap();
+
+        let c = store.get_admin_conn().await.unwrap();
+        let row = "SELECT e.forward_identity, e.disabled_by FROM endpoints e
+                     JOIN api_groups g ON g.id = e.group_id WHERE g.tenant_id = $1";
+        c.execute(
+            "UPDATE endpoints SET forward_identity = true, disabled_at = NOW(), disabled_by = 'eve@x.io'
+              WHERE group_id IN (SELECT id FROM api_groups WHERE tenant_id = $1)",
+            &[&tenant],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE api_groups SET disabled_at = NOW(), disabled_by = 'eve@x.io' WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap();
+
+        import().await.unwrap();
+
+        let e = c.query_one(row, &[&tenant]).await.unwrap();
+        assert_eq!(e.get::<_, Option<bool>>(0), Some(true));
+        assert_eq!(e.get::<_, Option<String>>(1).as_deref(), Some("eve@x.io"));
+        let g = c
+            .query_one("SELECT disabled_by FROM api_groups WHERE tenant_id = $1", &[&tenant])
+            .await
+            .unwrap();
+        assert_eq!(g.get::<_, Option<String>>(0).as_deref(), Some("eve@x.io"));
     }
 
     #[tokio::test]
