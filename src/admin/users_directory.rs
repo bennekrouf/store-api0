@@ -280,6 +280,7 @@ pub async fn list_users(
                 FROM llm_usage u WHERE u.email = lower(up.email) AND u.license_id IS NOT NULL) AS apps
              -- What they sign in for, by product (api/signup_source.rs).
              , COALESCE(ps.products, '{{}}'::jsonb) AS products
+             , ps.country
          FROM people up
          LEFT JOIN person_sources ps ON ps.email = lower(up.email)
          WHERE {product_where}
@@ -321,6 +322,7 @@ pub async fn list_users(
                 "seen": r.get::<_, serde_json::Value>(9),
                 "apps": r.get::<_, serde_json::Value>(10),
                 "products": r.get::<_, serde_json::Value>(11),
+                "country": r.get::<_, Option<String>>(12),
             })
         })
         .collect();

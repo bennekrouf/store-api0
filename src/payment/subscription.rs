@@ -939,6 +939,9 @@ pub struct FreeRequest {
     /// with a store key is named by its key instead.
     #[serde(default)]
     pub app: Option<String>,
+    /// Where that app asked from, as the gateway looked it up.
+    #[serde(default)]
+    pub country: Option<String>,
 }
 
 /// POST /api/plans/free — the free allowance, for an app to offer, or the
@@ -970,7 +973,12 @@ pub async fn free_handler(
     .and_then(crate::api::signup_source::clean_via);
     let seen = || async {
         if let Some(via) = &via {
-            crate::api::signup_source::record_quietly(&store, &email, via, None).await;
+            // A partner's server is not where the person is.
+            let country = match &caller {
+                Caller::Internal => body.country.as_deref(),
+                Caller::Service { .. } => None,
+            };
+            crate::api::signup_source::record_quietly(&store, &email, via, country).await;
         }
     };
     // An email that already pays gets its own licence again: the email sent

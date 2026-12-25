@@ -79,8 +79,8 @@ pub async fn add_user_api_group(
 
         if endpoint_exists_row.is_none() {
             tx.execute(
-                "INSERT INTO endpoints (id, text, description, verb, base, path, group_id, suggested_sentence) 
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                "INSERT INTO endpoints (id, text, description, verb, base, path, group_id, suggested_sentence, forward_identity) 
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 &[
                     &endpoint.id,
                     &endpoint.text,
@@ -90,6 +90,14 @@ pub async fn add_user_api_group(
                     &endpoint.path,
                     group_id,
                     &endpoint.suggested_sentence,
+                    &crate::endpoint_store::carried_settings::new_forward_identity(
+                        endpoint.forward_identity.or(api_group.group.forward_identity),
+                        if endpoint.base.trim().is_empty() {
+                            &api_group.group.base
+                        } else {
+                            &endpoint.base
+                        },
+                    ),
                 ],
             )
             .await

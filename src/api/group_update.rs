@@ -45,10 +45,37 @@ pub async fn update_api_group(
         endpoint.group_id = group_id.clone();
     }
 
+    // Deleting and re-adding would lose what the workspace set on these
+    // endpoints (kill switch, identity forwarding), so it is read first.
+    let carried = match store.group_settings(group_id).await {
+        Ok(c) => c,
+        Err(e) => {
+            app_log!(error, error = %e, email = %email, group_id = %group_id, "Failed to read the group's settings");
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "success": false,
+                "message": format!("Failed to update API group: {}", e)
+            }));
+        }
+    };
+    let stated: Vec<String> = api_group
+        .endpoints
+        .iter()
+        .filter(|e| e.forward_identity.or(api_group.group.forward_identity).is_some())
+        .map(|e| e.id.clone())
+        .collect();
+
     // Update API group by first deleting and then adding
     match store.delete_user_api_group(email, group_id).await {
         Ok(_) => match store.add_user_api_group(email, &api_group).await {
             Ok(endpoint_count) => {
+                if let Err(e) = store.restore_group_settings(group_id, &carried, &stated).await {
+                    app_log!(error, error = %e, email = %email, group_id = %group_id,
+                        "Group updated but its settings were not restored");
+                    return HttpResponse::InternalServerError().json(serde_json::json!({
+                        "success": false,
+                        "message": "The group was saved, but its kill switch and identity settings could not be restored. Check them now."
+                    }));
+                }
                 app_log!(info,
                     email = %email,
                     group_id = %group_id,

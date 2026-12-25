@@ -108,7 +108,13 @@ pub async fn upsert_mcp_tool(
 
     // INSERT ... ON CONFLICT(tenant_id, tool_name) DO UPDATE
     let http_verb = req.http_verb.as_deref().map(|v| v.to_uppercase());
-    let forward_identity = req.forward_identity.unwrap_or(true);
+    // A new tool that states nothing forwards identity only to a first-party
+    // host; an update that states nothing keeps what the tool has.
+    let forward_identity = crate::endpoint_store::carried_settings::new_forward_identity(
+        req.forward_identity,
+        &req.backend_url,
+    );
+    let forward_given = req.forward_identity.is_some();
 
     // static_headers can carry an API key, so it is sealed like any other
     // secret. The plaintext column stays NULL from here on.
@@ -160,7 +166,8 @@ pub async fn upsert_mcp_tool(
                 body_template    = EXCLUDED.body_template,
                 static_headers     = EXCLUDED.static_headers,
                 static_headers_enc = EXCLUDED.static_headers_enc,
-                forward_identity = EXCLUDED.forward_identity,
+                forward_identity = CASE WHEN $19 THEN EXCLUDED.forward_identity
+                                        ELSE mcp_tools.forward_identity END,
                 response_fields  = EXCLUDED.response_fields,
                 connection_name  = CASE WHEN $17 THEN EXCLUDED.connection_name
                                         ELSE mcp_tools.connection_name END,
@@ -190,6 +197,7 @@ pub async fn upsert_mcp_tool(
                 &connection as &(dyn tokio_postgres::types::ToSql + Sync),
                 &connection_given as &(dyn tokio_postgres::types::ToSql + Sync),
                 &response_fields as &(dyn tokio_postgres::types::ToSql + Sync),
+                &forward_given as &(dyn tokio_postgres::types::ToSql + Sync),
             ],
         )
         .await

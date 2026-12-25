@@ -320,6 +320,8 @@ pub async fn start_http_server(
                             // Tenant-facing registry (email-keyed; proxied by the gateway)
                             .route("/user/endpoint-switch", web::get().to(crate::mcp::tools::get_endpoint_switch_handler))
                             .route("/user/endpoint-switch", web::put().to(crate::mcp::tools::set_endpoint_switch_handler))
+                            .route("/user/endpoint-identity", web::get().to(crate::mcp::tools::get_endpoint_identity_handler))
+                            .route("/user/endpoint-identity", web::put().to(crate::mcp::tools::set_endpoint_identity_handler))
                             // A workspace's own AI usage (owner/admin only; no model)
                             .route("/user/tenant/usage", web::get().to(crate::api::tenant_llm_usage::tenant_usage))
                             .route("/user/tenant/usage/users", web::get().to(crate::api::tenant_llm_usage::tenant_usage_users))

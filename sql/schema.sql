@@ -327,7 +327,7 @@ CREATE TABLE IF NOT EXISTS endpoint_switch_audit (
     id          BIGSERIAL    PRIMARY KEY,
     tenant_id   VARCHAR      NOT NULL,
     actor_email VARCHAR      NOT NULL,
-    -- 'disable' | 'enable'
+    -- 'disable' | 'enable' | 'identity_on' | 'identity_off'
     action      VARCHAR      NOT NULL,
     -- 'endpoint' | 'group' | 'all'
     scope       VARCHAR      NOT NULL,
@@ -1301,6 +1301,9 @@ ALTER TABLE person_sources ADD COLUMN IF NOT EXISTS products JSONB NOT NULL DEFA
 -- Set when someone who signed in on api0 and never got as far as a workspace is
 -- sent the one email about it (admin::setup_reminder).
 ALTER TABLE person_sources ADD COLUMN IF NOT EXISTS setup_reminder_sent_at TIMESTAMPTZ;
+-- Where they last signed in from, as a two-letter country code: the gateway
+-- looks it up, and no address is kept (api::signup_source).
+ALTER TABLE person_sources ADD COLUMN IF NOT EXISTS country VARCHAR(2);
 
 -- ── Named downstream connections ────────────────────────────────────────────
 -- A tenant used to have exactly one downstream auth profile, so one customer

@@ -319,3 +319,66 @@ pub async fn set_endpoint_switch_handler(
         }
     }
 }
+
+// ── Caller identity per endpoint: /api/user/endpoint-identity ────────────────
+//
+//   GET ?email=                                  which endpoints receive it
+//   PUT { email, endpoint_id, forward_identity } owner or admin only
+
+pub async fn get_endpoint_identity_handler(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+    query: web::Query<EmailQuery>,
+) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
+    match crate::endpoint_store::endpoint_identity::status(&store, &query.email).await {
+        Ok(body) => HttpResponse::Ok().json(body),
+        Err(e) if crate::endpoint_store::tenant_management::is_no_workspace(&e) => HttpResponse::Ok()
+            .json(serde_json::json!({"success":true,"no_workspace":true,"can_change":false,"endpoints":{}})),
+        Err(StoreError::NotFound(m)) => {
+            HttpResponse::Forbidden().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(e) => {
+            app_log!(error, error = %e, "Failed to read identity forwarding");
+            HttpResponse::InternalServerError()
+                .json(serde_json::json!({"success":false,"message":"Could not read the setting"}))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SetEndpointIdentityRequest {
+    pub email: String,
+    pub endpoint_id: String,
+    pub forward_identity: bool,
+}
+
+pub async fn set_endpoint_identity_handler(
+    req: HttpRequest,
+    store: web::Data<Arc<EndpointStore>>,
+    body: web::Json<SetEndpointIdentityRequest>,
+) -> impl Responder {
+    if let Some(deny) = require_internal_secret(&req) {
+        return deny;
+    }
+    use crate::endpoint_store::endpoint_identity;
+    match endpoint_identity::set(&store, &body.email, &body.endpoint_id, body.forward_identity).await {
+        Ok(v) => HttpResponse::Ok().json(v),
+        Err(SwitchError::Forbidden(m)) | Err(SwitchError::Store(StoreError::NotFound(m))) => {
+            HttpResponse::Forbidden().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::Invalid(m)) => {
+            HttpResponse::BadRequest().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::NotFound(m)) => {
+            HttpResponse::NotFound().json(serde_json::json!({"success":false,"message":m}))
+        }
+        Err(SwitchError::Store(e)) => {
+            app_log!(error, error = %e, "Failed to change identity forwarding");
+            HttpResponse::InternalServerError()
+                .json(serde_json::json!({"success":false,"message":"Could not change the setting"}))
+        }
+    }
+}

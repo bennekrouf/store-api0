@@ -76,7 +76,7 @@ pub async fn manage_single_endpoint(
     } else {
         // Create new endpoint
         tx.execute(
-            "INSERT INTO endpoints (id, text, description, verb, base, path, group_id) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO endpoints (id, text, description, verb, base, path, group_id, forward_identity) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             &[
                 endpoint_id,
                 &endpoint.text,
@@ -85,6 +85,10 @@ pub async fn manage_single_endpoint(
                 &endpoint.base,
                 &endpoint.path,
                 group_id,
+                &crate::endpoint_store::carried_settings::new_forward_identity(
+                    endpoint.forward_identity,
+                    &endpoint.base,
+                ),
             ],
         )
         .await
