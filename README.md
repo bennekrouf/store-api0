@@ -89,6 +89,9 @@ formatter's host and port. Everything else is environment, see
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_AUTOMATIC_TAX` | for payments | credits and licence checkout |
 | `LICENSE_SIGNING_KEY`, `LICENSE_SITE_URL` | for licences | signs desktop licences |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM` | for email | invites, broadcasts |
+| `APP_FOLLOW_UPS` | no | apps whose new users get the four emails after a first download, as `id=Name,id=Name`; unset, none are sent |
+| `MAYORANA_REPLY_TO` | for follow-ups | where replies to the founder's emails go |
+| `REPLIES_IMAP_HOST`, `REPLIES_IMAP_USER`, `REPLIES_IMAP_PASSWORD` | for follow-ups | that mailbox, searched for replies; without it only the first email is sent |
 | `AI_UPLOADER_URL` | for uploads | the spec formatter |
 | `API0_FIRST_PARTY_HOSTS` | no | hosts treated as the platform's own |
 | `ENDPOINTS_CONFIG_PATH` | no | default endpoint groups to load at boot |

@@ -268,6 +268,91 @@ pub fn come_back_body(plan_name: &str, unsubscribe: Option<&str>, lang: Lang) ->
     layout(&content, unsubscribe, lang)
 }
 
+// ── After a first download ───────────────────────────────────────────────────
+
+pub fn follow_up_subject(step: i16, app: &str, lang: Lang) -> String {
+    match (step, lang) {
+        (1, Lang::En) => format!("Your feedback on {app}?"),
+        (1, Lang::Fr) => format!("Votre avis sur {app} ?"),
+        (2, Lang::En) => format!("A free month of Pro on {app}"),
+        (2, Lang::Fr) => format!("Un mois de Pro offert sur {app}"),
+        (3, Lang::En) => "15 minutes or a 2-min video?".into(),
+        (3, Lang::Fr) => "15 minutes ou une vidéo de 2 min ?".into(),
+        (_, Lang::En) => "Should I close your file?".into(),
+        (_, Lang::Fr) => "Dois-je clore votre dossier ?".into(),
+    }
+}
+
+/// `step` 1 to 4, a week or so apart, each sent only while there is no answer
+/// (follow_up.rs). `app_id` is the app's id on the site, for its link.
+pub fn follow_up_body(step: i16, app_id: &str, app: &str, unsubscribe: Option<&str>, lang: Lang) -> String {
+    let app = escape_html(app);
+    let page = format!("{}/{}", apps_page(lang), escape_html(app_id));
+    let page = link(&page, page.trim_start_matches("https://"));
+    let (hello, bye, role) = match lang {
+        Lang::En => ("Hi,", "Best,", "Founder, Mayorana"),
+        Lang::Fr => ("Bonjour,", "Bien à vous,", "Fondateur, Mayorana"),
+    };
+    let text = match (step, lang) {
+        (1, Lang::En) => format!(
+            r#"<p>You recently downloaded {app} from Mayorana. Thanks for giving it a try!</p>
+<p>I'd love to hear from you:</p>
+<ul style="padding-left:20px">
+  <li>What do you think of {app} so far? What worked well, and what didn't?</li>
+  <li>Do you have any questions about it?</li>
+  <li>Is there a feature you'd like, or something you'd change?</li>
+</ul>
+<p>Just reply to this email. Even one line helps a lot.</p>
+<p>{app}: {page}</p>"#
+        ),
+        (1, Lang::Fr) => format!(
+            r#"<p>Vous avez récemment téléchargé {app} sur Mayorana. Merci de l'essayer !</p>
+<p>J'aimerais beaucoup avoir votre avis :</p>
+<ul style="padding-left:20px">
+  <li>Que pensez-vous de {app} jusqu'ici ? Qu'est-ce qui a bien marché, et moins bien ?</li>
+  <li>Avez-vous des questions ?</li>
+  <li>Y a-t-il une fonction qui vous manque, ou quelque chose que vous changeriez ?</li>
+</ul>
+<p>Répondez simplement à cet e-mail. Même une ligne m'aide beaucoup.</p>
+<p>{app} : {page}</p>"#
+        ),
+        (2, Lang::En) => format!(
+            r#"<p>Last week I asked what you thought of {app}. If you haven't had time to reply, no worries!</p>
+<p>As a thank-you for trying it, I'd like to offer you a free upgrade to Pro for one month. Just reply "Pro" to this email and I'll activate it on your account.</p>
+<p>And if you have any feedback or questions, I'm all ears.</p>
+<p>{app}: {page}</p>"#
+        ),
+        (2, Lang::Fr) => format!(
+            r#"<p>La semaine dernière, je vous demandais ce que vous pensiez de {app}. Si vous n'avez pas eu le temps de répondre, pas de souci !</p>
+<p>Pour vous remercier de l'avoir essayé, je vous offre un mois de Pro. Répondez simplement « Pro » à cet e-mail et je l'active sur votre compte.</p>
+<p>Et si vous avez un avis ou des questions, je suis tout ouïe.</p>
+<p>{app} : {page}</p>"#
+        ),
+        (3, Lang::En) => format!(
+            r#"<p>Would a hand with {app} be useful? Pick whichever suits you and just reply with the letter:</p>
+<p><strong>A.</strong> A 15-minute call: you show me what you want to do, and we do it together.<br>
+<strong>B.</strong> A 2-minute video showing how to get started with {app}.</p>
+<p>{app}: {page}</p>"#
+        ),
+        (3, Lang::Fr) => format!(
+            r#"<p>Un coup de main avec {app} vous serait-il utile ? Choisissez ce qui vous convient et répondez avec la lettre :</p>
+<p><strong>A.</strong> Un appel de 15 minutes : vous me montrez ce que vous voulez faire, et nous le faisons ensemble.<br>
+<strong>B.</strong> Une vidéo de 2 minutes pour bien démarrer avec {app}.</p>
+<p>{app} : {page}</p>"#
+        ),
+        (_, Lang::En) => format!(
+            r#"<p>I haven't heard back, so this is my last email about {app}.</p>
+<p>If it wasn't what you needed, one line on what was missing would really help me. If it's just timing, you can write to me whenever you like.</p>"#
+        ),
+        (_, Lang::Fr) => format!(
+            r#"<p>Je n'ai pas eu de réponse, ce sera donc mon dernier e-mail au sujet de {app}.</p>
+<p>Si l'app ne répondait pas à votre besoin, une ligne sur ce qui manquait m'aiderait vraiment. Si ce n'est qu'une question de moment, écrivez-moi quand vous voulez.</p>"#
+        ),
+    };
+    let content = format!("<p>{hello}</p>\n{text}\n<p>{bye}<br>Benek<br><span style=\"color:#64748B\">{role}</span></p>");
+    layout(&content, unsubscribe, lang)
+}
+
 // ── The gift ─────────────────────────────────────────────────────────────────
 
 pub fn gift_subject(plan_name: &str, lang: Lang) -> String {
@@ -491,6 +576,20 @@ mod tests {
         let fr = licence_body("Pro", "ABCDE-FGHJK", "gitagent, jobscout", 2000, Some("22 novembre 2026"), Lang::Fr);
         assert!(fr.contains("Merci pour votre abonnement à Pro") && fr.contains("Elle active Pro dans gitagent, jobscout"));
         assert!(fr.contains("renouvelés le 22 novembre 2026") && fr.contains(r#"lang="fr""#));
+    }
+
+    #[test]
+    fn the_follow_ups_name_the_app_link_its_page_and_can_be_stopped() {
+        for lang in [Lang::En, Lang::Fr] {
+            for step in 1..=4 {
+                let html = follow_up_body(step, "some-app", "Some App", Some("https://x.test/u"), lang);
+                assert!(html.contains("Some App") && html.contains("https://x.test/u"), "{step}");
+                let page = format!("https://mayorana.ch/{}/apps/some-app", lang.tag());
+                assert_eq!(html.contains(&page), step < 4, "{step}");
+            }
+        }
+        assert_eq!(follow_up_subject(1, "Some App", Lang::En), "Your feedback on Some App?");
+        assert_ne!(follow_up_subject(3, "Some App", Lang::Fr), follow_up_subject(4, "Some App", Lang::Fr));
     }
 
     #[test]

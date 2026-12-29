@@ -1486,3 +1486,18 @@ END $$;
 -- period_start no longer counts. A top-up of a granted licence clears both.
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS credits_low_emailed_at TIMESTAMPTZ;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS credits_empty_emailed_at TIMESTAMPTZ;
+
+-- The emails after a first download (email::follow_up), one row per person:
+-- how many they have had (step), and what ended it: 'replied', 'no_consent',
+-- 'plan', 'stale' or 'done'. Kept once ended, so nobody is started twice.
+CREATE TABLE IF NOT EXISTS app_follow_ups (
+    email         TEXT        PRIMARY KEY,
+    app           TEXT        NOT NULL,
+    locale        TEXT        NOT NULL,
+    step          SMALLINT    NOT NULL DEFAULT 0,
+    started_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    first_sent_at TIMESTAMPTZ,
+    last_sent_at  TIMESTAMPTZ,
+    stopped_at    TIMESTAMPTZ,
+    stop_reason   TEXT
+);

@@ -23,7 +23,9 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub mod follow_up;
 pub mod mayorana;
+mod replies;
 pub mod unsubscribe;
 
 pub use mayorana::Lang;
@@ -94,6 +96,8 @@ pub enum EmailKind {
     PlanCancelled { plan_name: String, ends_on: String, credits_left: i64, ended: bool, lang: Lang },
     /// Once, some days after a cancelled plan ended. Optional.
     PlanComeBack { plan_name: String, lang: Lang },
+    /// The emails after a first download, `step` 1 to 4. Optional. See follow_up.rs.
+    AppFollowUp { step: i16, app_id: String, app_name: String, lang: Lang },
     /// An administrator moved a paying subscriber up to `plan_name` as a gift;
     /// they go on paying for `paid_plan_name`. `apps` as in `LicenceIssued`.
     PlanGifted { plan_name: String, paid_plan_name: String, pays_nothing: bool, apps: String, monthly_credits: i64, lang: Lang },
@@ -153,6 +157,7 @@ impl EmailKind {
             Self::LicenceIssued { .. }     => "licence_issued",
             Self::PlanCancelled { .. }     => "plan_cancelled",
             Self::PlanComeBack { .. }      => "plan_come_back",
+            Self::AppFollowUp { .. }       => "app_follow_up",
             Self::PlanGifted { .. }        => "plan_gifted",
             Self::LicenceCreditsLow { .. } => "licence_credits_low",
             Self::TenantPlanUpgraded { .. } => "tenant_plan_upgraded",
@@ -188,6 +193,7 @@ impl EmailKind {
             Self::LicenceIssued { plan_name, lang, .. }      => mayorana::licence_subject(plan_name, *lang),
             Self::PlanCancelled { plan_name, ended, lang, .. } => mayorana::cancelled_subject(plan_name, *ended, *lang),
             Self::PlanComeBack { lang, .. }                  => mayorana::come_back_subject(*lang),
+            Self::AppFollowUp { step, app_name, lang, .. }   => mayorana::follow_up_subject(*step, app_name, *lang),
             Self::PlanGifted { plan_name, lang, .. }         => mayorana::gift_subject(plan_name, *lang),
             Self::LicenceCreditsLow { plan_name, empty, lang, .. } => mayorana::credits_low_subject(plan_name, *empty, *lang),
             Self::TenantPlanUpgraded { tenant_name, plan_name, paid_plan_name: Some(_), .. } => format!("🎁 A gift for {tenant_name}: {plan_name}"),
@@ -208,6 +214,7 @@ impl EmailKind {
                 | Self::WinBack { .. }
                 | Self::WhatsNew { .. }
                 | Self::PlanComeBack { .. }
+                | Self::AppFollowUp { .. }
         )
     }
 
@@ -217,6 +224,7 @@ impl EmailKind {
             Self::LicenceIssued { .. }
             | Self::PlanCancelled { .. }
             | Self::PlanComeBack { .. }
+            | Self::AppFollowUp { .. }
             | Self::PlanGifted { .. }
             | Self::LicenceCreditsLow { .. }
             | Self::AppDigest { .. } => unsubscribe::Brand::Mayorana,
@@ -232,6 +240,7 @@ impl EmailKind {
             Self::LicenceIssued { lang, .. }
             | Self::PlanCancelled { lang, .. }
             | Self::PlanComeBack { lang, .. }
+            | Self::AppFollowUp { lang, .. }
             | Self::PlanGifted { lang, .. }
             | Self::LicenceCreditsLow { lang, .. } => lang.sender_name(),
             Self::AppDigest { .. } => "mayorana",
@@ -244,7 +253,7 @@ impl EmailKind {
     fn replies_to_founder(&self) -> bool {
         matches!(
             self,
-            Self::LicenceIssued { .. } | Self::PlanCancelled { .. } | Self::PlanComeBack { .. } | Self::PlanGifted { .. }
+            Self::LicenceIssued { .. } | Self::PlanCancelled { .. } | Self::PlanComeBack { .. } | Self::AppFollowUp { .. } | Self::PlanGifted { .. }
                 | Self::LicenceCreditsLow { .. } | Self::NudgeFollowUp
                 | Self::SetupUnfinished
         )
@@ -292,6 +301,9 @@ impl EmailKind {
         }
         if let Self::PlanComeBack { plan_name, lang } = self {
             return mayorana::come_back_body(plan_name, unsubscribe, *lang);
+        }
+        if let Self::AppFollowUp { step, app_id, app_name, lang } = self {
+            return mayorana::follow_up_body(*step, app_id, app_name, unsubscribe, *lang);
         }
         if let Self::LicenceCreditsLow { plan_name, credits_left, credits_granted, empty, refills_on, lang } = self {
             return mayorana::credits_low_body(plan_name, *credits_left, *credits_granted, *empty, refills_on.as_deref(), *lang);
@@ -534,6 +546,7 @@ impl EmailKind {
             Self::LicenceIssued { .. }
             | Self::PlanCancelled { .. }
             | Self::PlanComeBack { .. }
+            | Self::AppFollowUp { .. }
             | Self::PlanGifted { .. }
             | Self::LicenceCreditsLow { .. }
             | Self::AppDigest { .. } => {

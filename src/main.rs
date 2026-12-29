@@ -247,6 +247,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 run_engagement_schedulers(&sched_store).await;
                 crate::admin::setup_reminder::send_due(&sched_store).await;
                 crate::payment::subscription::send_come_back_reminders(&sched_store).await;
+                crate::email::follow_up::send_due(&sched_store).await;
                 crate::payment::subscription::ensure_free_plans(&sched_store).await;
                 run_retention_cleanup(&sched_store).await;
             }

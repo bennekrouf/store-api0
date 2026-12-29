@@ -22,8 +22,8 @@
 //   POST /api/internal/email/resubscribe   { email, token, brand? }
 //
 // This is also the one record of who wants mayorana.ch's product emails (tips
-// for the apps, credit reminders, the monthly digest), set from the box on the
-// pricing page, so the consent routes are about the mayorana brand. The
+// for the apps, credit reminders, the monthly digest, the emails after a first
+// download), set from the box on the pricing page or at sign-in, so the consent routes are about the mayorana brand. The
 // gateway passes the email of the person signed in:
 //
 //   GET  /api/internal/email/consent/{email}  → { opt_in: true|false|null, receives }
@@ -296,7 +296,7 @@ pub async fn consent_handler(
 pub struct ConsentRequest {
     pub email: String,
     pub opt_in: bool,
-    /// Where the choice was made: "pricing", "founding".
+    /// Where the choice was made: "pricing", "founding", "sign-in".
     pub source: String,
     #[serde(default)]
     pub locale: Option<String>,
@@ -388,6 +388,8 @@ mod tests {
         assert!(EmailKind::WhatsNew { feature_title: "x".into(), description: "y".into() }.is_optional());
         assert!(!EmailKind::Welcome { name: "x".into(), key_prefix: "k".into(), credits: 0 }.is_optional());
         assert!(!EmailKind::KeyRevoked { key_prefix: "k".into() }.is_optional());
+        let follow_up = EmailKind::AppFollowUp { step: 1, app_id: "a".into(), app_name: "A".into(), lang: crate::email::Lang::En };
+        assert!(follow_up.is_optional() && follow_up.brand() == Brand::Mayorana);
         assert!(!EmailKind::AccountDeleted.is_optional());
     }
 
