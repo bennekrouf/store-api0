@@ -34,6 +34,9 @@ async-stripe = { version = "0.41.0", features = ["runtime-tokio-hyper-rustls"] }
 anyhow = "1.0.100"
 jsonwebtoken = "9.3.0"
 lettre = { version = "0.11", features = ["tokio1-native-tls", "smtp-transport", "builder"] }
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+native-tls = "0.2"
+tokio-native-tls = "0.3"
 aes-gcm = "0.10"
 hmac = "0.12"
 hex = "0.4"
